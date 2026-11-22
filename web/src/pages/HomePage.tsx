@@ -226,7 +226,7 @@ function Launcher() {
         {apps.length === 0 ? (
           <EmptyState title={t('home.title')} description={t('home.empty')} />
         ) : (
-          <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {apps.map((a) => (
               <li key={a.id}>
                 <a href={a.url} className="group block rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
