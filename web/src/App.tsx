@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { Activity, AppWindow, LayoutGrid, ScrollText, ShieldCheck, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { api, safeNext, type Me } from './api'
+import { ACCOUNT_APP_ID, api, safeNext, type Me } from './api'
 import { ActivityPage } from './pages/ActivityPage'
 import { AppsPage } from './pages/AppsPage'
 import { DeniedPage } from './pages/DeniedPage'
@@ -11,6 +11,7 @@ import { LoginPage } from './pages/LoginPage'
 import { SecurityPage } from './pages/SecurityPage'
 import { UsersPage } from './pages/UsersPage'
 import { AppShell, SidebarNavLink } from './ui/components/app-shell'
+import { AppSwitcher } from './ui/components/app-switcher'
 import { LoadingPanel } from './ui/components/states'
 import { UserMenu } from './ui/components/user-menu'
 
@@ -61,6 +62,8 @@ function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   const { me } = useSession()
   const { t } = useTranslation()
   const navigate = useNavigate()
+  // the same list the other apps get from /oauth2/apps
+  const apps = useMemo(() => ({ current: ACCOUNT_APP_ID, apps: me.apps }), [me.apps])
   const signOut = () => {
     void api
       .logout()
@@ -95,6 +98,7 @@ function Shell({ onSignedOut }: { onSignedOut: () => void }) {
           </a>
         </p>
       }
+      switcher={<AppSwitcher list={apps} />}
       headerEnd={<UserMenu name={me.display_name || me.username} address={me.username} settingsHref="/security" onSignOut={signOut} />}
     >
       <Routes>

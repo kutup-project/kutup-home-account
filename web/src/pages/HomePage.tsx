@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useSession } from '../App'
 import i18n, { locale } from '../i18n'
-import { api, type DashService, type Dashboard } from '../api'
+import { ACCOUNT_APP_ID, api, type DashService, type Dashboard } from '../api'
 import { Badge } from '../ui/components/badge'
 import { Button } from '../ui/components/button'
 import { Card } from '../ui/components/card'
@@ -218,16 +218,17 @@ function HourlyBars({ hourly, now, optional }: { hourly: (number | null)[]; now:
 function Launcher() {
   const { me } = useSession()
   const { t } = useTranslation()
+  const apps = me.apps.filter((a) => a.id !== ACCOUNT_APP_ID)
   return (
     <div className="px-4 py-6 md:px-8 md:py-8">
       <PageBody>
         <PageHeader title={t('home.title')} description={t('home.description', { name: me.display_name || me.username })} />
-        {me.apps.length === 0 ? (
+        {apps.length === 0 ? (
           <EmptyState title={t('home.title')} description={t('home.empty')} />
         ) : (
           <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {me.apps.map((a) => (
-              <li key={a.url}>
+            {apps.map((a) => (
+              <li key={a.id}>
                 <a href={a.url} className="group block rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <Card className="flex h-full items-center gap-4 p-4 transition-shadow group-hover:shadow-md">
                     <span aria-hidden className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary/10 font-display text-lg font-semibold text-primary">

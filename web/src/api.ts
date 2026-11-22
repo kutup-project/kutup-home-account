@@ -1,5 +1,7 @@
 import i18n from './i18n'
 
+import type { SwitcherApp } from './ui/components/app-switcher'
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -49,11 +51,9 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   return (await res.json()) as T
 }
 
-export interface AppLink {
-  name: string
-  url: string
-  kind: 'oidc' | 'gate'
-}
+/** This service's own id in the app list (src/apps.rs). */
+export const ACCOUNT_APP_ID = 'kutup:account'
+
 
 export interface Me {
   id: number
@@ -71,7 +71,7 @@ export interface Me {
   totp: boolean
   recovery_codes_left: number
   passkeys: number
-  apps: AppLink[]
+  apps: SwitcherApp[]
   name: string
   version: string
 }
