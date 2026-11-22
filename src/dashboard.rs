@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(s(None, None).key(), "nas-main");
         assert_eq!(s(Some("https://x"), None).check().unwrap(), Check::Http("https://x".into()));
         assert_eq!(s(Some("smb://x/files"), None).check().unwrap(), Check::None);
-        assert_eq!(s(Some("smb://x"), Some("tcp:10.0.0.1:445")).check().unwrap(), Check::Tcp("10.0.0.1:445".into()));
+        assert_eq!(s(Some("smb://x"), Some("tcp:192.0.2.1:445")).check().unwrap(), Check::Tcp("192.0.2.1:445".into()));
         assert!(s(None, Some("tcp:nohost")).check().is_err());
         assert_eq!(host("https://server1.example.com:8443/#v1"), "server1.example.com:8443");
     }

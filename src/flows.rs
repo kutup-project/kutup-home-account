@@ -56,7 +56,7 @@ impl Res {
 }
 
 /// The connection comes from the reverse proxy (127.0.0.1, trusted by default), which reports the
-/// client as 10.0.0.5. `("@peer", addr)` in `extra` makes it a direct connection from `addr`;
+/// client as 192.0.2.5. `("@peer", addr)` in `extra` makes it a direct connection from `addr`;
 /// `("@client", addr)` changes the address the proxy reports; `("@origin", o)` the Origin of a write.
 async fn call(app: &Router, method: &str, uri: &str, cookie: Option<&str>, body: Option<Value>, extra: &[(&str, &str)]) -> Res {
     let find = |k: &str| extra.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
@@ -64,7 +64,7 @@ async fn call(app: &Router, method: &str, uri: &str, cookie: Option<&str>, body:
     let mut b = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-forwarded-for", find("@client").unwrap_or("10.0.0.5"))
+        .header("x-forwarded-for", find("@client").unwrap_or("192.0.2.5"))
         .extension(axum::extract::ConnectInfo(std::net::SocketAddr::new(peer, 40000)));
     let extra: Vec<(&str, &str)> = extra.iter().copied().filter(|(k, _)| !k.starts_with('@')).collect();
     if method != "GET" {

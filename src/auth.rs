@@ -521,7 +521,7 @@ mod tests {
         // not from a trusted proxy: the header is ignored
         assert_eq!(resolve_client(ip("203.0.113.7"), "198.51.100.1", &nets), ip("203.0.113.7"));
         // from the proxy: the last entry that is not a proxy; what the client wrote before it is ignored
-        assert_eq!(resolve_client(ip("127.0.0.1"), "10.9.9.9, 198.51.100.1", &nets), ip("198.51.100.1"));
+        assert_eq!(resolve_client(ip("127.0.0.1"), "203.0.113.99, 198.51.100.1", &nets), ip("198.51.100.1"));
         assert_eq!(resolve_client(ip("127.0.0.1"), "198.51.100.1, 192.0.2.50", &nets), ip("198.51.100.1"));
         assert_eq!(resolve_client(ip("::ffff:127.0.0.1"), "198.51.100.1", &nets), ip("198.51.100.1"));
         assert_eq!(resolve_client(ip("127.0.0.1"), "", &nets), ip("127.0.0.1"));
