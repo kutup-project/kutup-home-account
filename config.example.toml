@@ -1,0 +1,44 @@
+# kutup-home-accounts configuration (/etc/kutup-home-accounts/config.toml)
+
+# The account app's public origin; also the OIDC issuer.
+public_url = "https://accounts.example.com"
+# listen = "0.0.0.0:8098"
+# data_dir = "/var/lib/kutup-home-accounts"       # database (local disk)
+# keys_dir = "/etc/kutup-home-accounts/keys"      # pepper.key, secret.key, oidc-es256.key — back up separately!
+static_dir = "/usr/local/share/kutup-home-accounts/web"
+# webauthn_rp_id = "accounts.example.com"         # default: the host of public_url
+# session_days = 30
+# name = "Kutup Home"                              # sign-in page and authenticator apps
+
+# An OIDC app. `kutup-home-accounts client-secret` prints a secret and its hash.
+# [[client]]
+# id = "books"
+# name = "Books"
+# url = "https://books.example.com/"              # shown in the app launcher
+# redirect_uris = ["https://books.example.com/auth/callback"]
+# post_logout_redirect_uris = ["https://books.example.com/"]
+# secret_sha256 = "…"                              # or: public = true (PKCE required)
+# allowed_groups = []                              # empty = every user; admins always pass
+
+# A host behind a reverse proxy with forward auth, e.g. Caddy forward_auth ("sign in first").
+# [[gate]]
+# host = "media.example.com"
+# name = "Media"
+# allowed_groups = ["media"]
+
+# Home dashboard (the home page): groups of service cards with status checks.
+# check_interval_secs = 60
+# check_timeout_secs = 5
+# check_retention_days = 30
+#
+# [[group]]
+# name = "Infrastructure"
+# allowed_groups = []                              # who sees the group (empty = everyone)
+#
+# [[group.service]]
+# name = "server1"
+# desc = "Admin console"
+# url = "https://server1.example.com:8443"         # card link; checked with GET (any status < 500 = up)
+# check = "tcp:10.0.0.20:445"                      # or "none", or another http(s) URL
+# optional = true                                  # often off on purpose: grey instead of red
+# insecure = true                                  # accept self-signed TLS for the check

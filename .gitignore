@@ -1,0 +1,7 @@
+/target
+/target-musl
+/web/node_modules
+/web/dist
+*.db
+*.db-*
+/keys
