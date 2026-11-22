@@ -1,0 +1,80 @@
+{
+  "id_token": "eyJhbGciOiJFUzI1NiIsImtpZCI6InJNWHBydVl4RDZNNVBiU08iLCJ0eXAiOiJKV1QifQ.eyJhdWQiOiJib29rcyIsImV4cCI6MTcwMDAwMDYwMCwiaWF0IjoxNzAwMDAwMDAwLCJpc3MiOiJodHRwczovL2FjY291bnRzLmV4YW1wbGUuY29tIiwic3ViIjoiZTBiZmNjMTQtNmQzOS00ZmZmLTk3YjAtZjIyMWM3OGEyNjg3In0.Mq_wGVb1WoeqwpMyG-BJ-kTkOI_xU8l6B0UKeZmeBMNpGnR0mVgxuCx3fDbnMXzlS1ZY-kmuO7_BtUfabWBEfg",
+  "id_token_claims": {
+    "aud": "books",
+    "exp": 1700000600,
+    "iat": 1700000000,
+    "iss": "https://accounts.example.com",
+    "sub": "e0bfcc14-6d39-4fff-97b0-f221c78a2687"
+  },
+  "jwks": {
+    "keys": [
+      {
+        "alg": "ES256",
+        "crv": "P-256",
+        "kid": "rMXpruYxD6M5PbSO",
+        "kty": "EC",
+        "use": "sig",
+        "x": "wUy-MLoAwDNXCS8HfrERffcshvkS-EJmZ3DzCRSHFA4",
+        "y": "dCTAJ7RU8E5qm5Kh6evg09BwGfBZfuQkT5B6roZiV84"
+      }
+    ]
+  },
+  "kid": "rMXpruYxD6M5PbSO",
+  "known_mark": "67859a5bd63a7d05fd21da85c1ee48e4422c9160ed33895b166054468a2c1d04",
+  "migrations": [
+    [
+      1,
+      "17dee0b6084a399086b36ff1cb8615a4c98953a61d7a6927e84b2e04fc28a295d2c230341c03d60a5c7575087b585448"
+    ],
+    [
+      2,
+      "a3295299728d93a4f8fd86e9a9d15be7a987c1b92b0a948cefe6b0fa23b523a8d53246fbb54c6a6dcb0fe9ae9d65acfe"
+    ],
+    [
+      3,
+      "715b673cd1b1dc5124bcc75809581c1cca573a9a4bcf63e60e04cefbad7689c7c1017531bcf7f1cac78f5988b69deb4d"
+    ],
+    [
+      4,
+      "bba89695d8cfb93f18844200864b829864f6dfd6e1b7e08e327c88916de6c5267d05c72232fb60104fee07b03276487f"
+    ]
+  ],
+  "passkey": {
+    "aaguid_hex": "00000000000000000000000000000000",
+    "authenticator_seed_hex": "0404040404040404040404040404040404040404040404040404040404040404",
+    "counter": 1,
+    "credential_id_hex": "0505050505050505050505050505050505050505050505050505050505050505",
+    "dynamic_state_hex": "01000100000001",
+    "id": 1,
+    "name": "Fixture key",
+    "sign_count": 1,
+    "static_state_hex": "00ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c0000",
+    "transports_hex": "06"
+  },
+  "passphrase": "correct horse battery",
+  "recovery_mac": "6f81c889a6c4067c3fa06135bc306da3dc2bcc315460e1338b413b777705a256",
+  "revision": "880a790",
+  "session": {
+    "created_at": 1700000100,
+    "expires_at": 4000000000,
+    "id": 1,
+    "ip": "192.0.2.7",
+    "method": "password",
+    "token_hash": "5928f3dca5ff74231149a06da42fcfbeccae61bb24330377b3b19d4e5f19b792",
+    "user_agent": "fixture/1.0"
+  },
+  "totp_seed_hex": "303132333435363738396162636465666768696a",
+  "user": {
+    "created_at": 1700000000,
+    "display_name": "Alice Example",
+    "email": "alice@example.com",
+    "groups": [
+      "family"
+    ],
+    "id": 1,
+    "last_login_at": 1700000100,
+    "username": "alice",
+    "uuid": "e0bfcc14-6d39-4fff-97b0-f221c78a2687"
+  }
+}

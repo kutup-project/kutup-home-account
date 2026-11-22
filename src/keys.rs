@@ -101,7 +101,7 @@ impl Keys {
     }
 
     fn from_parts(pepper: [u8; 32], secret: [u8; 32], oidc: SigningKey) -> Keys {
-        let point = oidc.verifying_key().to_encoded_point(false);
+        let point = oidc.verifying_key().to_sec1_point(false);
         let kid = URL_SAFE_NO_PAD.encode(&Sha256::digest(point.as_bytes())[..12]);
         Keys { pepper, secret, oidc, kid }
     }
@@ -157,7 +157,7 @@ impl Keys {
     }
 
     pub fn jwks(&self) -> serde_json::Value {
-        let point = self.oidc.verifying_key().to_encoded_point(false);
+        let point = self.oidc.verifying_key().to_sec1_point(false);
         serde_json::json!({ "keys": [{
             "kty": "EC", "crv": "P-256", "use": "sig", "alg": "ES256", "kid": self.kid,
             "x": URL_SAFE_NO_PAD.encode(point.x().expect("uncompressed")),

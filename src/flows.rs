@@ -15,6 +15,8 @@ use crate::api::{self, AppState};
 use crate::webauthn::soft::Authenticator;
 use crate::{auth, config, db, keys, now, totp, webauthn};
 
+mod compat;
+
 const ORIGIN: &str = "https://accounts.example.com";
 
 async fn setup() -> (Router, AppState) {

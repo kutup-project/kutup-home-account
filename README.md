@@ -33,7 +33,7 @@ Design notes: [docs/design.md](docs/design.md). Reporting a vulnerability: [SECU
 | | |
 |---|---|
 | To run | Linux (x86-64 or ARM64), a reverse proxy that terminates HTTPS (Caddy is the supported one), a host name for the account pages |
-| To build the binary | Rust **1.88** or newer (`rust-version` in `Cargo.toml`) and a C compiler (SQLite is compiled in) |
+| To build the binary | Rust **1.94** or newer (`rust-version` in `Cargo.toml`) and a C compiler (SQLite is compiled in) |
 | To build the web UI | Node.js **22.12** or newer (or 20.19+) and pnpm **10** or newer |
 
 No database server is needed: the data is one SQLite file.

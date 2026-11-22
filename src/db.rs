@@ -70,7 +70,13 @@ impl User {
     }
 }
 
-const USER_COLS: &str = "id, uuid, username, display_name, email, email_verified, password_hash, is_admin, disabled, groups, created_at, last_login_at";
+/// `SELECT … FROM users` followed by `$tail`, as one string literal: sqlx takes dynamic SQL only
+/// when it is explicitly marked as audited, so the queries here stay literals.
+macro_rules! select_users {
+    ($tail:literal) => {
+        concat!("SELECT id, uuid, username, display_name, email, email_verified, password_hash, is_admin, disabled, groups, created_at, last_login_at FROM users ", $tail)
+    };
+}
 
 pub async fn user_count(pool: &SqlitePool) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(pool).await
@@ -110,15 +116,15 @@ pub async fn create_user(pool: &SqlitePool, u: &NewUser<'_>, now: i64) -> sqlx::
 }
 
 pub async fn user_by_name(pool: &SqlitePool, username: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE username = ?")).bind(username).fetch_optional(pool).await
+    sqlx::query_as(select_users!("WHERE username = ?")).bind(username).fetch_optional(pool).await
 }
 
 pub async fn user_by_id(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!("SELECT {USER_COLS} FROM users WHERE id = ?")).bind(id).fetch_optional(pool).await
+    sqlx::query_as(select_users!("WHERE id = ?")).bind(id).fetch_optional(pool).await
 }
 
 pub async fn list_users(pool: &SqlitePool) -> sqlx::Result<Vec<User>> {
-    sqlx::query_as(&format!("SELECT {USER_COLS} FROM users ORDER BY username COLLATE NOCASE")).fetch_all(pool).await
+    sqlx::query_as(select_users!("ORDER BY username COLLATE NOCASE")).fetch_all(pool).await
 }
 
 #[derive(Default)]
@@ -319,14 +325,18 @@ pub struct Passkey {
     pub last_used_at: Option<i64>,
 }
 
-const PASSKEY_COLS: &str = "id, user_id, name, credential_id, transports, static_state, dynamic_state, compromised, created_at, last_used_at";
+macro_rules! select_passkeys {
+    ($tail:literal) => {
+        concat!("SELECT id, user_id, name, credential_id, transports, static_state, dynamic_state, compromised, created_at, last_used_at FROM passkeys ", $tail)
+    };
+}
 
 pub async fn list_passkeys(pool: &SqlitePool, user_id: i64) -> sqlx::Result<Vec<Passkey>> {
-    sqlx::query_as(&format!("SELECT {PASSKEY_COLS} FROM passkeys WHERE user_id = ? ORDER BY created_at")).bind(user_id).fetch_all(pool).await
+    sqlx::query_as(select_passkeys!("WHERE user_id = ? ORDER BY created_at")).bind(user_id).fetch_all(pool).await
 }
 
 pub async fn passkey_by_credential(pool: &SqlitePool, credential_id: &[u8]) -> sqlx::Result<Option<Passkey>> {
-    sqlx::query_as(&format!("SELECT {PASSKEY_COLS} FROM passkeys WHERE credential_id = ?")).bind(credential_id).fetch_optional(pool).await
+    sqlx::query_as(select_passkeys!("WHERE credential_id = ?")).bind(credential_id).fetch_optional(pool).await
 }
 
 pub struct NewPasskey<'a> {
@@ -768,9 +778,9 @@ mod tests {
         let all: Migrator = sqlx::migrate!();
         let mut conn = pool.acquire().await.unwrap();
         use sqlx::migrate::Migrate;
-        conn.ensure_migrations_table().await.unwrap();
+        conn.ensure_migrations_table(&all.table_name).await.unwrap();
         for m in all.iter().filter(|m| m.version <= 2) {
-            conn.apply(m).await.unwrap();
+            conn.apply(&all.table_name, m).await.unwrap();
         }
         for (name, email) in [("a", Some("a@example.com")), ("b", Some("A@EXAMPLE.COM")), ("c", Some("  ")), ("d", None), ("e", Some("e@example.com"))] {
             sqlx::query("INSERT INTO users (uuid, username, email, created_at, updated_at) VALUES (?, ?, ?, 1, 1)").bind(name).bind(name).bind(email).execute(&mut *conn).await.unwrap();
