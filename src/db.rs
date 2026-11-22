@@ -39,6 +39,8 @@ pub struct User {
     pub username: String,
     pub display_name: String,
     pub email: Option<String>,
+    /// The address was set by an admin (not typed by the user into their own profile).
+    pub email_verified: bool,
     pub password_hash: Option<String>,
     pub is_admin: bool,
     pub disabled: bool,
@@ -62,9 +64,13 @@ impl User {
     pub fn name(&self) -> &str {
         if self.display_name.is_empty() { &self.username } else { &self.display_name }
     }
+    /// The address apps may rely on: only one an admin confirmed.
+    pub fn verified_email(&self) -> Option<&str> {
+        self.email.as_deref().filter(|_| self.email_verified)
+    }
 }
 
-const USER_COLS: &str = "id, uuid, username, display_name, email, password_hash, is_admin, disabled, groups, created_at, last_login_at";
+const USER_COLS: &str = "id, uuid, username, display_name, email, email_verified, password_hash, is_admin, disabled, groups, created_at, last_login_at";
 
 pub async fn user_count(pool: &SqlitePool) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(pool).await
@@ -75,21 +81,24 @@ pub struct NewUser<'a> {
     pub username: &'a str,
     pub display_name: &'a str,
     pub email: Option<&'a str>,
+    /// Set when an admin supplies the address.
+    pub email_verified: bool,
     pub password_hash: Option<&'a str>,
     pub is_admin: bool,
     pub groups: &'a [String],
 }
 
-/// `None` when the username is taken.
+/// `None` when the username is taken. An address another account has is a unique violation.
 pub async fn create_user(pool: &SqlitePool, u: &NewUser<'_>, now: i64) -> sqlx::Result<Option<i64>> {
     let r = sqlx::query(
-        "INSERT INTO users (uuid, username, display_name, email, password_hash, is_admin, groups, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING",
+        "INSERT INTO users (uuid, username, display_name, email, email_verified, password_hash, is_admin, groups, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING",
     )
     .bind(u.uuid)
     .bind(u.username)
     .bind(u.display_name)
     .bind(u.email)
+    .bind(u.email.is_some() && u.email_verified)
     .bind(u.password_hash)
     .bind(u.is_admin)
     .bind(serde_json::to_string(u.groups).unwrap_or_else(|_| "[]".into()))
@@ -112,9 +121,11 @@ pub async fn list_users(pool: &SqlitePool) -> sqlx::Result<Vec<User>> {
     sqlx::query_as(&format!("SELECT {USER_COLS} FROM users ORDER BY username COLLATE NOCASE")).fetch_all(pool).await
 }
 
+#[derive(Default)]
 pub struct UserPatch {
     pub display_name: Option<String>,
-    pub email: Option<Option<String>>,
+    /// New address (or none) and whether an admin is the one setting it.
+    pub email: Option<(Option<String>, bool)>,
     pub is_admin: Option<bool>,
     pub disabled: Option<bool>,
     pub groups: Option<Vec<String>>,
@@ -125,8 +136,8 @@ pub async fn update_user(pool: &SqlitePool, id: i64, p: &UserPatch, now: i64) ->
     if let Some(v) = &p.display_name {
         sqlx::query("UPDATE users SET display_name = ? WHERE id = ?").bind(v).bind(id).execute(&mut *tx).await?;
     }
-    if let Some(v) = &p.email {
-        sqlx::query("UPDATE users SET email = ? WHERE id = ?").bind(v).bind(id).execute(&mut *tx).await?;
+    if let Some((v, by_admin)) = &p.email {
+        sqlx::query("UPDATE users SET email = ?, email_verified = ? WHERE id = ?").bind(v).bind(v.is_some() && *by_admin).bind(id).execute(&mut *tx).await?;
     }
     if let Some(v) = p.is_admin {
         sqlx::query("UPDATE users SET is_admin = ? WHERE id = ?").bind(v).bind(id).execute(&mut *tx).await?;
@@ -279,9 +290,13 @@ pub async fn delete_other_sessions(pool: &SqlitePool, user_id: i64, keep: Option
     Ok(n)
 }
 
+/// How long a used authorization code is remembered (the lifetime of the tokens it gave).
+pub const USED_CODE_KEEP_SECS: i64 = 3600;
+
 pub async fn prune(pool: &SqlitePool, now: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires_at <= ?").bind(now).execute(pool).await?;
-    sqlx::query("DELETE FROM oidc_codes WHERE expires_at <= ?").bind(now).execute(pool).await?;
+    // used codes stay while their tokens can live, to recognise a second use
+    sqlx::query("DELETE FROM oidc_codes WHERE expires_at <= ?").bind(now - USED_CODE_KEEP_SECS).execute(pool).await?;
     sqlx::query("DELETE FROM access_tokens WHERE expires_at <= ?").bind(now).execute(pool).await?;
     sqlx::query("DELETE FROM gate_codes WHERE expires_at <= ?").bind(now).execute(pool).await?;
     sqlx::query("DELETE FROM security_events WHERE created_at <= ?").bind(now - 365 * 86_400).execute(pool).await?;
@@ -476,33 +491,63 @@ pub async fn put_code(pool: &SqlitePool, code_hash: &str, c: &OidcCode) -> sqlx:
     Ok(())
 }
 
-/// Takes a code (single use): it is deleted whether or not it is still valid.
-pub async fn take_code(pool: &SqlitePool, code_hash: &str) -> sqlx::Result<Option<OidcCode>> {
-    sqlx::query_as(
-        "DELETE FROM oidc_codes WHERE code_hash = ?
-         RETURNING client_id, user_id, session_id, redirect_uri, scope, nonce, code_challenge, auth_time, amr, expires_at",
-    )
-    .bind(code_hash)
-    .fetch_optional(pool)
-    .await
+pub enum TakenCode {
+    /// First use.
+    Fresh(OidcCode),
+    /// Used before: whatever it gave has been revoked (`revoked` access tokens).
+    Reused { client_id: String, user_id: i64, revoked: u64 },
+    Unknown,
 }
 
-pub async fn put_access_token(
-    pool: &SqlitePool,
-    token_hash: &str,
-    client_id: &str,
-    user_id: i64,
-    session_id: i64,
-    scope: &str,
-    expires_at: i64,
-) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO access_tokens (token_hash, client_id, user_id, session_id, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(token_hash)
-        .bind(client_id)
-        .bind(user_id)
-        .bind(session_id)
-        .bind(scope)
-        .bind(expires_at)
+/// Takes a code (single use): it is marked used whether or not it is still valid. A second use
+/// revokes the access tokens issued from the first.
+pub async fn take_code(pool: &SqlitePool, code_hash: &str, now: i64) -> sqlx::Result<TakenCode> {
+    let mut tx = pool.begin().await?;
+    let fresh: Option<OidcCode> = sqlx::query_as(
+        "UPDATE oidc_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL
+         RETURNING client_id, user_id, session_id, redirect_uri, scope, nonce, code_challenge, auth_time, amr, expires_at",
+    )
+    .bind(now)
+    .bind(code_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let out = match fresh {
+        Some(c) => TakenCode::Fresh(c),
+        None => {
+            let used: Option<(String, i64)> = sqlx::query_as("SELECT client_id, user_id FROM oidc_codes WHERE code_hash = ?").bind(code_hash).fetch_optional(&mut *tx).await?;
+            match used {
+                Some((client_id, user_id)) => {
+                    let revoked = sqlx::query("DELETE FROM access_tokens WHERE code_hash = ?").bind(code_hash).execute(&mut *tx).await?.rows_affected();
+                    TakenCode::Reused { client_id, user_id, revoked }
+                }
+                None => TakenCode::Unknown,
+            }
+        }
+    };
+    tx.commit().await?;
+    Ok(out)
+}
+
+pub struct NewAccessToken<'a> {
+    pub token_hash: &'a str,
+    pub client_id: &'a str,
+    pub user_id: i64,
+    pub session_id: i64,
+    pub scope: &'a str,
+    /// The authorization code it was issued from.
+    pub code_hash: &'a str,
+    pub expires_at: i64,
+}
+
+pub async fn put_access_token(pool: &SqlitePool, t: &NewAccessToken<'_>) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO access_tokens (token_hash, client_id, user_id, session_id, scope, code_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(t.token_hash)
+        .bind(t.client_id)
+        .bind(t.user_id)
+        .bind(t.session_id)
+        .bind(t.scope)
+        .bind(t.code_hash)
+        .bind(t.expires_at)
         .execute(pool)
         .await?;
     Ok(())
@@ -528,20 +573,21 @@ pub async fn access_token(pool: &SqlitePool, token_hash: &str, now: i64) -> sqlx
 
 // --- gate ---
 
-pub async fn put_gate_code(pool: &SqlitePool, code_hash: &str, host: &str, session_id: i64, expires_at: i64) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO gate_codes (code_hash, host, session_id, expires_at) VALUES (?, ?, ?, ?)")
+pub async fn put_gate_code(pool: &SqlitePool, code_hash: &str, host: &str, session_id: i64, state_hash: &str, expires_at: i64) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO gate_codes (code_hash, host, session_id, state_hash, expires_at) VALUES (?, ?, ?, ?, ?)")
         .bind(code_hash)
         .bind(host)
         .bind(session_id)
+        .bind(state_hash)
         .bind(expires_at)
         .execute(pool)
         .await?;
     Ok(())
 }
 
-/// (host, session id, expires_at) — deleted on read.
-pub async fn take_gate_code(pool: &SqlitePool, code_hash: &str) -> sqlx::Result<Option<(String, i64, i64)>> {
-    sqlx::query_as("DELETE FROM gate_codes WHERE code_hash = ? RETURNING host, session_id, expires_at")
+/// (host, session id, expires_at, state hash) — deleted on read.
+pub async fn take_gate_code(pool: &SqlitePool, code_hash: &str) -> sqlx::Result<Option<(String, i64, i64, Option<String>)>> {
+    sqlx::query_as("DELETE FROM gate_codes WHERE code_hash = ? RETURNING host, session_id, expires_at, state_hash")
         .bind(code_hash)
         .fetch_optional(pool)
         .await
@@ -627,7 +673,7 @@ mod tests {
     use super::*;
 
     pub async fn user(pool: &SqlitePool, name: &str) -> i64 {
-        let u = NewUser { uuid: &format!("uuid-{name}"), username: name, display_name: "", email: None, password_hash: Some("h"), is_admin: false, groups: &[] };
+        let u = NewUser { uuid: &format!("uuid-{name}"), username: name, display_name: "", email: None, email_verified: false, password_hash: Some("h"), is_admin: false, groups: &[] };
         create_user(pool, &u, 1).await.unwrap().unwrap()
     }
 
@@ -639,7 +685,7 @@ mod tests {
         let s1 = create_session(&pool, &ns("t1"), 1).await.unwrap();
         let s2 = create_session(&pool, &ns("t2"), 1).await.unwrap();
         put_gate_session(&pool, "g1", "media.example.com", s1, 1).await.unwrap();
-        put_access_token(&pool, "a1", "books", uid, s1, "openid", 100).await.unwrap();
+        put_access_token(&pool, &NewAccessToken { token_hash: "a1", client_id: "books", user_id: uid, session_id: s1, scope: "openid", code_hash: "c0", expires_at: 100 }).await.unwrap();
         assert!(gate_session(&pool, "g1", "MEDIA.example.com", 2).await.unwrap().is_some());
         assert!(gate_session(&pool, "g1", "other.example.com", 2).await.unwrap().is_none());
         // revoking the parent ends its gate sessions and tokens
@@ -655,11 +701,22 @@ mod tests {
     async fn codes_are_single_use_and_totp_steps_move_forward() {
         let pool = test_pool().await;
         let uid = user(&pool, "alice").await;
-        let sid = create_session(&pool, &NewSession { token_hash: "t", user_id: uid, method: "password", ip: None, user_agent: None, expires_at: 100 }, 1).await.unwrap();
+        let sid = create_session(&pool, &NewSession { token_hash: "t", user_id: uid, method: "password", ip: None, user_agent: None, expires_at: 100_000 }, 1).await.unwrap();
         let c = OidcCode { client_id: "books".into(), user_id: uid, session_id: sid, redirect_uri: "r".into(), scope: "openid".into(), nonce: None, code_challenge: None, auth_time: 1, amr: "pwd".into(), expires_at: 61 };
         put_code(&pool, "c1", &c).await.unwrap();
-        assert!(take_code(&pool, "c1").await.unwrap().is_some());
-        assert!(take_code(&pool, "c1").await.unwrap().is_none());
+        assert!(matches!(take_code(&pool, "c1", 2).await.unwrap(), TakenCode::Fresh(_)));
+        put_access_token(&pool, &NewAccessToken { token_hash: "a1", client_id: "books", user_id: uid, session_id: sid, scope: "openid", code_hash: "c1", expires_at: 100 }).await.unwrap();
+        put_access_token(&pool, &NewAccessToken { token_hash: "a2", client_id: "books", user_id: uid, session_id: sid, scope: "openid", code_hash: "other", expires_at: 100 }).await.unwrap();
+        // a second use revokes what the first one gave, and nothing else
+        assert!(matches!(take_code(&pool, "c1", 3).await.unwrap(), TakenCode::Reused { revoked: 1, .. }));
+        assert!(access_token(&pool, "a1", 4).await.unwrap().is_none());
+        assert!(access_token(&pool, "a2", 4).await.unwrap().is_some());
+        assert!(matches!(take_code(&pool, "nope", 3).await.unwrap(), TakenCode::Unknown));
+        // remembered while the tokens could live, then pruned
+        prune(&pool, 61 + USED_CODE_KEEP_SECS - 1).await.unwrap();
+        assert!(matches!(take_code(&pool, "c1", 3).await.unwrap(), TakenCode::Reused { .. }));
+        prune(&pool, 61 + USED_CODE_KEEP_SECS).await.unwrap();
+        assert!(matches!(take_code(&pool, "c1", 3).await.unwrap(), TakenCode::Unknown));
 
         assert!(start_totp(&pool, uid, b"sealed", 1).await.unwrap());
         assert!(use_totp_step(&pool, uid, 10, true).await.unwrap());
@@ -673,5 +730,58 @@ mod tests {
         assert_eq!(recovery_codes_left(&pool, uid).await.unwrap(), 1);
         assert!(delete_totp(&pool, uid).await.unwrap());
         assert_eq!(recovery_codes_left(&pool, uid).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn one_account_per_email() {
+        let pool = test_pool().await;
+        let nu = |name: &'static str, email: &'static str, by_admin: bool| NewUser {
+            uuid: name, username: name, display_name: "", email: Some(email), email_verified: by_admin, password_hash: None, is_admin: false, groups: &[],
+        };
+        let a = create_user(&pool, &nu("alice", "alice@example.com", true), 1).await.unwrap().unwrap();
+        let b = create_user(&pool, &nu("bob", "bob@example.com", false), 1).await.unwrap().unwrap();
+        assert!(user_by_id(&pool, a).await.unwrap().unwrap().email_verified);
+        assert_eq!(user_by_id(&pool, b).await.unwrap().unwrap().verified_email(), None);
+        let taken = create_user(&pool, &nu("carol", "ALICE@example.com", true), 1).await.unwrap_err();
+        assert!(matches!(taken, sqlx::Error::Database(d) if d.is_unique_violation()));
+        let set = |email: &str, by_admin: bool| UserPatch { email: Some((Some(email.to_string()), by_admin)), ..Default::default() };
+        let taken = update_user(&pool, b, &set("Alice@Example.com", false), 2).await.unwrap_err();
+        assert!(matches!(taken, sqlx::Error::Database(d) if d.is_unique_violation()));
+        // who sets it decides whether it counts as confirmed
+        update_user(&pool, a, &set("alice@example.org", false), 2).await.unwrap();
+        assert!(!user_by_id(&pool, a).await.unwrap().unwrap().email_verified);
+        update_user(&pool, a, &set("alice@example.org", true), 2).await.unwrap();
+        assert_eq!(user_by_id(&pool, a).await.unwrap().unwrap().verified_email(), Some("alice@example.org"));
+        // removing it removes the mark too; several accounts may have none
+        update_user(&pool, a, &UserPatch { email: Some((None, true)), ..Default::default() }, 3).await.unwrap();
+        update_user(&pool, b, &UserPatch { email: Some((None, true)), ..Default::default() }, 3).await.unwrap();
+        assert!(!user_by_id(&pool, a).await.unwrap().unwrap().email_verified);
+    }
+
+    /// 0003 on a database that already has users: addresses become unconfirmed, duplicates go.
+    #[tokio::test]
+    async fn email_migration_on_existing_rows() {
+        use sqlx::migrate::Migrator;
+        use std::str::FromStr;
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:").unwrap().foreign_keys(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+        let all: Migrator = sqlx::migrate!();
+        let mut conn = pool.acquire().await.unwrap();
+        use sqlx::migrate::Migrate;
+        conn.ensure_migrations_table().await.unwrap();
+        for m in all.iter().filter(|m| m.version <= 2) {
+            conn.apply(m).await.unwrap();
+        }
+        for (name, email) in [("a", Some("a@example.com")), ("b", Some("A@EXAMPLE.COM")), ("c", Some("  ")), ("d", None), ("e", Some("e@example.com"))] {
+            sqlx::query("INSERT INTO users (uuid, username, email, created_at, updated_at) VALUES (?, ?, ?, 1, 1)").bind(name).bind(name).bind(email).execute(&mut *conn).await.unwrap();
+        }
+        sqlx::query("INSERT INTO sessions (token_hash, user_id, method, created_at, last_seen, expires_at) VALUES ('t', 1, 'password', 1, 1, 100)").execute(&mut *conn).await.unwrap();
+        drop(conn);
+        all.run(&pool).await.unwrap();
+        let users = list_users(&pool).await.unwrap();
+        let emails: Vec<Option<&str>> = users.iter().map(|u| u.email.as_deref()).collect();
+        assert_eq!(emails, [Some("a@example.com"), None, None, None, Some("e@example.com")]);
+        assert!(users.iter().all(|u| !u.email_verified));
+        assert!(session_by_token(&pool, "t", 2).await.unwrap().is_some(), "sessions survive the upgrade");
     }
 }

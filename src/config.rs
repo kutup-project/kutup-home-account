@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -8,8 +8,16 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Where to listen. Loopback by default: only the reverse proxy should reach this service.
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
+    /// Reverse proxies (addresses or CIDR networks) whose X-Forwarded-* headers are believed.
+    /// From every other peer those headers are dropped.
+    #[serde(default = "default_trusted_proxies")]
+    pub trusted_proxies: Vec<Net>,
+    /// Argon2 runs (64 MiB each) allowed at the same time.
+    #[serde(default = "default_parallel_hashes")]
+    pub max_parallel_hashes: usize,
     /// The account app's public origin, e.g. "https://accounts.example.com" (also the OIDC issuer).
     pub public_url: String,
     /// Database (local disk).
@@ -80,8 +88,61 @@ pub struct Gate {
     pub launcher: bool,
 }
 
+/// An address or a CIDR network ("192.0.2.10", "192.0.2.0/24", "2001:db8::/32").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Net {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl std::str::FromStr for Net {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (a, p) = s.split_once('/').map_or((s, None), |(a, p)| (a, Some(p)));
+        let addr: IpAddr = a.trim().parse().map_err(|_| format!("{s:?} is not an IP address or CIDR network"))?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match p {
+            None => max,
+            Some(p) => p.trim().parse::<u8>().ok().filter(|n| *n <= max).ok_or_else(|| format!("{s:?}: prefix length must be 0-{max}"))?,
+        };
+        Ok(Net { addr, prefix })
+    }
+}
+
+impl TryFrom<String> for Net {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl Net {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, ip.to_canonical()) {
+            (IpAddr::V4(n), IpAddr::V4(i)) => {
+                let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+                u32::from(n) & mask == u32::from(i) & mask
+            }
+            (IpAddr::V6(n), IpAddr::V6(i)) => {
+                let mask = u128::MAX.checked_shl(128 - u32::from(self.prefix)).unwrap_or(0);
+                u128::from(n) & mask == u128::from(i) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
 fn default_listen() -> SocketAddr {
-    "0.0.0.0:8098".parse().expect("valid address")
+    "127.0.0.1:8098".parse().expect("valid address")
+}
+fn default_trusted_proxies() -> Vec<Net> {
+    ["127.0.0.1", "::1"].iter().map(|s| s.parse().expect("valid address")).collect()
+}
+fn default_parallel_hashes() -> usize {
+    4
 }
 fn default_data() -> PathBuf {
     "/var/lib/kutup-home-accounts".into()
@@ -119,6 +180,9 @@ impl Config {
         }
         if self.session_days == 0 {
             bail!("session_days must be > 0");
+        }
+        if self.max_parallel_hashes == 0 {
+            bail!("max_parallel_hashes must be > 0");
         }
         let mut ids = HashSet::new();
         for c in &self.clients {
@@ -195,7 +259,7 @@ pub fn test_config() -> Config {
         id = "books"
         name = "Books"
         url = "https://books.example.com"
-        redirect_uris = ["https://books.example.com/auth/callback"]
+        redirect_uris = ["https://books.example.com/auth/kutup/callback"]
         post_logout_redirect_uris = ["https://books.example.com/"]
         secret_sha256 = "{}"
         [[client]]
@@ -234,5 +298,43 @@ mod tests {
         assert!(allowed(&["media".into()], &["media".into()], false));
         assert!(!allowed(&["media".into()], &["family".into()], false));
         assert!(allowed(&["media".into()], &[], true));
+    }
+
+    #[test]
+    fn defaults_and_networks() {
+        let c = parse(r#"public_url = "https://a.example.com""#).unwrap();
+        assert!(c.listen.ip().is_loopback(), "not reachable from other machines unless asked for");
+        assert_eq!(c.trusted_proxies, default_trusted_proxies());
+        assert_eq!(c.max_parallel_hashes, 4);
+        let net = |s: &str| s.parse::<Net>().unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(net("192.0.2.0/24").contains(ip("192.0.2.77")) && !net("192.0.2.0/24").contains(ip("192.0.3.1")));
+        assert!(net("192.0.2.10").contains(ip("::ffff:192.0.2.10")) && !net("192.0.2.10").contains(ip("192.0.2.11")));
+        assert!(net("2001:db8::/32").contains(ip("2001:db8:5::1")) && !net("2001:db8::/32").contains(ip("192.0.2.1")));
+        assert!(net("0.0.0.0/0").contains(ip("198.51.100.1")));
+        assert!("192.0.2.0/33".parse::<Net>().is_err() && "proxy.example.com".parse::<Net>().is_err());
+        assert!(parse("public_url = \"https://a.example.com\"\ntrusted_proxies = [\"nope\"]").is_err());
+        assert!(parse("public_url = \"https://a.example.com\"\nmax_parallel_hashes = 0").is_err());
+    }
+
+    /// The shipped example must load as it is, and with every commented-out setting switched on.
+    #[test]
+    fn example_config_parses() {
+        let text = include_str!("../config.example.toml");
+        let c = parse(text).unwrap();
+        assert_eq!(c.public_url, "https://accounts.example.com");
+        let all: String = text
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest) if rest.starts_with('[') || rest.split_once(" = ").is_some_and(|(k, _)| !k.contains(' ')) => rest,
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("secret_sha256 = \"…\"", &format!("secret_sha256 = \"{}\"", "0".repeat(64)));
+        let c = parse(&all).unwrap_or_else(|e| panic!("{e:#}\n{all}"));
+        assert_eq!(c.clients[0].redirect_uris, ["https://books.example.com/auth/kutup/callback"]);
+        assert_eq!((c.gates.len(), c.groups.len()), (1, 1));
+        assert_eq!(c.listen, default_listen());
     }
 }

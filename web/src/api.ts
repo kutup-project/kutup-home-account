@@ -4,10 +4,15 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The server's own wording, before translation. */
+    readonly raw: string = message,
   ) {
     super(message)
   }
 }
+
+/** The server wants a recent sign-in or the current passphrase for this change. */
+export const REAUTH_REQUIRED = 'confirm it is you'
 
 const SERVER_ERRORS: Record<string, string> = {
   'not logged in': 'errors.notLoggedIn',
@@ -17,6 +22,9 @@ const SERVER_ERRORS: Record<string, string> = {
   'internal error': 'errors.internal',
   'admins only': 'errors.adminsOnly',
   'username is taken': 'errors.usernameTaken',
+  'that email address belongs to another account': 'errors.emailTaken',
+  [REAUTH_REQUIRED]: 'errors.reauth',
+  'busy, try again in a moment': 'errors.busy',
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -35,7 +43,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
       // not JSON
     }
     const key = SERVER_ERRORS[msg]
-    throw new ApiError(res.status, key ? i18n.t(key) : msg)
+    throw new ApiError(res.status, key ? i18n.t(key) : msg, msg)
   }
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
@@ -53,6 +61,8 @@ export interface Me {
   username: string
   display_name: string
   email: string | null
+  /** Set by an admin; an address you type yourself is passed to apps as unverified. */
+  email_verified: boolean
   is_admin: boolean
   groups: string[]
   has_password: boolean
@@ -158,7 +168,7 @@ export const api = {
   revokeSession: (id: number) => request<void>('DELETE', `/me/sessions/${id}`),
   revokeOthers: () => request<{ ended: number }>('POST', '/me/sessions/revoke-others', {}),
   passkeys: () => request<PasskeyRow[]>('GET', '/me/passkeys'),
-  passkeyAddStart: () => request<Json>('POST', '/me/passkeys/start', {}),
+  passkeyAddStart: (password?: string) => request<Json>('POST', '/me/passkeys/start', password ? { password } : {}),
   passkeyAddFinish: (response: Json, name: string) => request<{ id: number }>('POST', '/me/passkeys/finish', { response, name }),
   passkeyRename: (id: number, name: string) => request<void>('PATCH', `/me/passkeys/${id}`, { name }),
   passkeyDelete: (id: number) => request<void>('DELETE', `/me/passkeys/${id}`),

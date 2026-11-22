@@ -13,6 +13,10 @@ pub enum ApiError {
     NotFound,
     Conflict(&'static str),
     TooManyRequests,
+    /// Needs a fresh sign-in or the current passphrase.
+    ReauthRequired,
+    /// No free hashing slot in time.
+    Busy,
     Internal(anyhow::Error),
 }
 
@@ -31,6 +35,8 @@ impl IntoResponse for ApiError {
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many attempts, wait a few minutes".into(),
             ),
+            ApiError::ReauthRequired => (StatusCode::FORBIDDEN, "confirm it is you".into()),
+            ApiError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy, try again in a moment".into()),
             ApiError::Internal(e) => {
                 error!("internal error: {e:#}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())

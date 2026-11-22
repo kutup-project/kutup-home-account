@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::AppState;
 use crate::config::{self, Client};
-use crate::db::{self, OidcCode, User};
+use crate::db::{self, OidcCode, TakenCode, User};
 use crate::error::ApiError;
 use crate::{auth, keys, now};
 
@@ -28,7 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/oauth2/authorize", get(authorize))
         .route("/oauth2/token", post(token))
         .route("/oauth2/userinfo", get(userinfo).post(userinfo))
-        .route("/oauth2/logout", get(logout))
+        .route("/oauth2/logout", get(logout).post(logout_confirmed))
 }
 
 async fn discovery(State(st): State<AppState>) -> Json<Value> {
@@ -84,6 +84,15 @@ pub struct AuthorizeQuery {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     prompt: Option<String>,
+    max_age: Option<String>,
+    /// Ours: set on the way to the sign-in page when `prompt=login` asked for a new sign-in; the
+    /// session must be newer than this.
+    login_after: Option<String>,
+}
+
+/// The sign-in page, asked to sign in again even if there is a session, then back to `next`.
+fn reauth_redirect(next: &str) -> Response {
+    Redirect::to(&format!("/login?reauth=1&next={}", percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC))).into_response()
 }
 
 /// `amr` values for the session's sign-in method (RFC 8176).
@@ -127,13 +136,45 @@ async fn authorize(State(st): State<AppState>, headers: HeaderMap, uri: axum::ht
         return Ok(fail("invalid_request", "state/nonce too long"));
     }
 
+    // prompt: `none` and `login` are honoured; there is no consent or account-selection screen
+    let prompts: Vec<&str> = q.prompt.as_deref().unwrap_or("").split_whitespace().collect();
+    let (prompt_none, prompt_login) = (prompts.contains(&"none"), prompts.contains(&"login"));
+    if prompt_none && prompts.len() > 1 {
+        return Ok(fail("invalid_request", "prompt=none cannot be combined"));
+    }
+    let seconds = |v: &Option<String>| v.as_deref().map(|m| m.parse::<i64>().ok().filter(|n| *n >= 0)).map(|n| n.ok_or(()));
+    let (Ok(max_age), Ok(login_after)) = (seconds(&q.max_age).transpose(), seconds(&q.login_after).transpose()) else {
+        return Ok(fail("invalid_request", "max_age must be a number of seconds"));
+    };
+    let this = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    if prompt_login {
+        // sign in again, then come back without the prompt but with the time to beat
+        let mut next = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).filter(|(k, _)| k != "prompt" && k != "login_after") {
+            next.append_pair(&k, &v);
+        }
+        let rest: Vec<&str> = prompts.iter().copied().filter(|p| *p != "login").collect();
+        if !rest.is_empty() {
+            next.append_pair("prompt", &rest.join(" "));
+        }
+        next.append_pair("login_after", &now().to_string());
+        return Ok(reauth_redirect(&format!("{}?{}", uri.path(), next.finish())));
+    }
+
     let Some(s) = auth::current(&st, &headers).await? else {
-        if q.prompt.as_deref() == Some("none") {
+        if prompt_none {
             return Ok(fail("login_required", "not signed in"));
         }
-        let next = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-        return Ok(Redirect::to(&format!("/login?next={}", percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC))).into_response());
+        return Ok(Redirect::to(&format!("/login?next={}", percent_encoding::utf8_percent_encode(this, percent_encoding::NON_ALPHANUMERIC))).into_response());
     };
+    // the sign-in must be recent enough (max_age) and newer than a requested re-authentication
+    let signed_in = s.session.created_at;
+    if max_age.is_some_and(|m| now() - signed_in > m) || login_after.is_some_and(|t| signed_in < t) {
+        if prompt_none {
+            return Ok(fail("login_required", "the sign-in is too old"));
+        }
+        return Ok(reauth_redirect(this));
+    }
     if !config::allowed(&client.allowed_groups, &s.user.groups(), s.user.is_admin) {
         st.event(Some(&s.user), "app_denied", Some(json!({ "client": client.id })), &headers).await;
         return Ok(fail("access_denied", "this account may not use this app"));
@@ -183,7 +224,7 @@ fn token_error(status: StatusCode, error: &str, desc: &str) -> Response {
     r
 }
 
-fn ct_eq(a: &str, b: &str) -> bool {
+pub fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -212,7 +253,7 @@ fn url_decode(s: &str) -> String {
     percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned()
 }
 
-pub fn claims(st: &AppState, user: &User, scope: &str) -> serde_json::Map<String, Value> {
+pub fn claims(user: &User, scope: &str) -> serde_json::Map<String, Value> {
     let has = |s: &str| scope.split_whitespace().any(|x| x == s);
     let mut c = serde_json::Map::new();
     c.insert("sub".into(), json!(user.uuid));
@@ -224,13 +265,13 @@ pub fn claims(st: &AppState, user: &User, scope: &str) -> serde_json::Map<String
         && let Some(e) = &user.email
     {
         c.insert("email".into(), json!(e));
-        // set by an admin or the user; there is no mail verification in a home setup
-        c.insert("email_verified".into(), json!(true));
+        // no mail is ever sent: an address counts as verified when an admin set it, and not
+        // when the user typed it into their own profile
+        c.insert("email_verified".into(), json!(user.email_verified));
     }
     if has("groups") || has("profile") {
         c.insert("groups".into(), json!(user.claim_groups()));
     }
-    let _ = st;
     c
 }
 
@@ -243,8 +284,18 @@ async fn token(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<Tok
     }
     let invalid = |d: &str| token_error(StatusCode::BAD_REQUEST, "invalid_grant", d);
     let Some(code) = f.code.as_deref() else { return Ok(invalid("code missing")) };
-    let Some(c) = db::take_code(&st.pool, &auth::hash_token(code)).await? else { return Ok(invalid("unknown or used code")) };
     let now = now();
+    let code_hash = auth::hash_token(code);
+    let c = match db::take_code(&st.pool, &code_hash, now).await? {
+        TakenCode::Fresh(c) => c,
+        TakenCode::Reused { client_id, user_id, revoked } => {
+            // someone else has (or had) this code: what it gave is revoked
+            let user = db::user_by_id(&st.pool, user_id).await?;
+            st.event(user.as_ref(), "code_reused", Some(json!({ "client": client_id, "tokens_revoked": revoked })), &headers).await;
+            return Ok(invalid("unknown or used code"));
+        }
+        TakenCode::Unknown => return Ok(invalid("unknown or used code")),
+    };
     if c.client_id != client.id || c.expires_at <= now {
         return Ok(invalid("code expired or issued to another client"));
     }
@@ -269,8 +320,17 @@ async fn token(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<Tok
     }
 
     let access = auth::new_token();
-    db::put_access_token(&st.pool, &auth::hash_token(&access), &client.id, user.id, c.session_id, &c.scope, now + TOKEN_TTL).await?;
-    let mut id = claims(&st, &user, &c.scope);
+    let token = db::NewAccessToken {
+        token_hash: &auth::hash_token(&access),
+        client_id: &client.id,
+        user_id: user.id,
+        session_id: c.session_id,
+        scope: &c.scope,
+        code_hash: &code_hash,
+        expires_at: now + TOKEN_TTL,
+    };
+    db::put_access_token(&st.pool, &token).await?;
+    let mut id = claims(&user, &c.scope);
     id.insert("iss".into(), json!(st.cfg.public_url));
     id.insert("aud".into(), json!(client.id));
     id.insert("iat".into(), json!(now));
@@ -304,7 +364,7 @@ async fn userinfo(State(st): State<AppState>, headers: HeaderMap) -> Result<Resp
     let Some(at) = db::access_token(&st.pool, &auth::hash_token(t.trim()), now()).await? else { return Ok(unauthorized()) };
     let Some(user) = db::user_by_id(&st.pool, at.user_id).await? else { return Ok(unauthorized()) };
     let _ = at.client_id;
-    Ok(Json(Value::Object(claims(&st, &user, &at.scope))).into_response())
+    Ok(Json(Value::Object(claims(&user, &at.scope))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -315,25 +375,77 @@ pub struct LogoutQuery {
     state: Option<String>,
 }
 
-async fn logout(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<LogoutQuery>) -> Result<Response, ApiError> {
-    let hinted = q.id_token_hint.as_deref().and_then(|t| st.keys.verify_own_jwt(t));
-    let client_id = q.client_id.clone().or_else(|| hinted.as_ref().and_then(|c| c["aud"].as_str().map(str::to_string)));
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// "Sign out?" — shown when a sign-out request does not prove it comes from one of our apps.
+fn confirm_page(name: &str, q: &LogoutQuery) -> Response {
+    let hidden: String = [("client_id", &q.client_id), ("post_logout_redirect_uri", &q.post_logout_redirect_uri), ("state", &q.state)]
+        .iter()
+        .filter_map(|(k, v)| v.as_deref().map(|v| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", html_escape(v))))
+        .collect();
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Sign out</title><style>body{{font-family:system-ui,sans-serif;max-width:24rem;margin:20vh auto;padding:0 1rem;line-height:1.5}}\
+         button,a{{font:inherit;padding:.5rem 1rem;margin-right:.5rem}}</style></head><body>\
+         <h1>Sign out of {}?</h1><p>This ends your sign-in on this device for every app that uses it.</p>\
+         <form method=\"post\" action=\"/oauth2/logout\">{hidden}<button type=\"submit\">Sign out</button><a href=\"/\">Stay signed in</a></form>\
+         </body></html>",
+        html_escape(name)
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
+}
+
+/// Where to go after signing out: a URI registered for the client, else our sign-in page.
+fn after_logout(st: &AppState, q: &LogoutQuery, client_id: Option<&str>) -> Response {
     let target = q
         .post_logout_redirect_uri
         .as_deref()
-        .filter(|u| client_id.as_deref().and_then(|id| st.cfg.client(id)).is_some_and(|c| c.post_logout_redirect_uris.iter().any(|x| x == u)));
-    let secure = st.cfg.cookie_secure;
-    let mut res = match target {
+        .filter(|u| client_id.and_then(|id| st.cfg.client(id)).is_some_and(|c| c.post_logout_redirect_uris.iter().any(|x| x == u)));
+    match target {
         Some(u) => {
             let s = q.state.as_deref().unwrap_or("");
             if s.is_empty() { redirect_with(u, &[]) } else { redirect_with(u, &[("state", s)]) }
         }
         None => Redirect::to("/login?signed_out=1").into_response(),
-    };
-    if let Some(s) = auth::current(&st, &headers).await? {
-        db::delete_session(&st.pool, s.user.id, s.session.id).await?;
-        st.event(Some(&s.user), "sign_out", Some(json!({ "via": client_id })), &headers).await;
-        res.headers_mut().append(header::SET_COOKIE, auth::cookie(auth::session_cookie_name(secure), "", 0, secure).parse().expect("cookie"));
     }
+}
+
+async fn end_session(st: &AppState, headers: &HeaderMap, s: &auth::Signed, client_id: Option<&str>, mut res: Response) -> Result<Response, ApiError> {
+    let secure = st.cfg.cookie_secure;
+    db::delete_session(&st.pool, s.user.id, s.session.id).await?;
+    st.event(Some(&s.user), "sign_out", Some(json!({ "via": client_id })), headers).await;
+    res.headers_mut().append(header::SET_COOKIE, auth::cookie(auth::session_cookie_name(secure), "", 0, secure).parse().expect("cookie"));
     Ok(res)
+}
+
+/// RP-initiated logout. A plain link must not be able to sign anyone out, so the session ends
+/// without a question only when the request carries an ID token we issued to this very user
+/// (`id_token_hint`); otherwise the user is asked, and the answer comes back as a POST.
+async fn logout(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<LogoutQuery>) -> Result<Response, ApiError> {
+    let hinted = q.id_token_hint.as_deref().and_then(|t| st.keys.verify_own_jwt(t));
+    let hinted_client = hinted.as_ref().and_then(|c| c["aud"].as_str().map(str::to_string));
+    if let (Some(a), Some(b)) = (&q.client_id, &hinted_client)
+        && a != b
+    {
+        return Ok(error_page("client_id does not match id_token_hint"));
+    }
+    let client_id = q.client_id.clone().or(hinted_client);
+    let Some(s) = auth::current(&st, &headers).await? else { return Ok(after_logout(&st, &q, client_id.as_deref())) };
+    if hinted.as_ref().is_some_and(|c| c["sub"].as_str() == Some(s.user.uuid.as_str())) {
+        let res = after_logout(&st, &q, client_id.as_deref());
+        return end_session(&st, &headers, &s, client_id.as_deref(), res).await;
+    }
+    Ok(confirm_page(&st.cfg.name, &LogoutQuery { client_id, ..q }))
+}
+
+/// The confirmation page's form: same-origin only.
+async fn logout_confirmed(State(st): State<AppState>, headers: HeaderMap, Form(q): Form<LogoutQuery>) -> Result<Response, ApiError> {
+    auth::check_origin(&axum::http::Method::POST, &headers, &st.cfg.public_url)?;
+    let res = after_logout(&st, &q, q.client_id.as_deref());
+    match auth::current(&st, &headers).await? {
+        Some(s) => end_session(&st, &headers, &s, q.client_id.as_deref(), res).await,
+        None => Ok(res),
+    }
 }

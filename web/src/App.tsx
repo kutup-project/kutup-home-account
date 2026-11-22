@@ -30,13 +30,26 @@ export function App() {
   useEffect(load, [load])
 
   // signed in and asked to continue to an app: go there (server routes, full navigation)
-  const next = safeNext(new URLSearchParams(window.location.search).get('next'))
+  const params = new URLSearchParams(window.location.search)
+  const next = safeNext(params.get('next'))
+  // an app asked for a new sign-in (OIDC prompt=login / max_age): the session alone is not enough
+  const [reauthenticated, setReauthenticated] = useState(false)
+  const mustSignIn = params.get('reauth') === '1' && next !== null && !reauthenticated
   useEffect(() => {
-    if (me && next) window.location.replace(next)
-  }, [me, next])
+    if (me && next && !mustSignIn) window.location.replace(next)
+  }, [me, next, mustSignIn])
 
-  if (me === undefined || (me && next)) return <LoadingPanel label="…" />
-  if (me === null) return <LoginPage onSignedIn={load} />
+  if (me === undefined) return <LoadingPanel label="…" />
+  if (me === null || mustSignIn)
+    return (
+      <LoginPage
+        onSignedIn={() => {
+          setReauthenticated(true)
+          load()
+        }}
+      />
+    )
+  if (next) return <LoadingPanel label="…" />
   return (
     <SessionContext.Provider value={{ me, reload: load }}>
       <Shell onSignedOut={() => setMe(null)} />

@@ -84,7 +84,9 @@ function ProfileSection() {
         <CardContent className="pt-5">
           <form className="max-w-sm space-y-4" onSubmit={save}>
             <Field label={t('security.displayName')}>{(p) => <Input {...p} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />}</Field>
-            <Field label={t('security.email')}>{(p) => <Input {...p} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
+            <Field label={t('security.email')} description={t('security.emailHint')}>
+              {(p) => <Input {...p} type="email" value={email} onChange={(e) => setEmail(e.target.value)} />}
+            </Field>
             <Button type="submit" loading={busy}>
               {t('common.save')}
             </Button>
@@ -96,11 +98,12 @@ function ProfileSection() {
 }
 
 function PasskeysSection() {
-  const { reload } = useSession()
+  const { me, reload } = useSession()
   const { t } = useTranslation()
   const [keys, setKeys] = useState<PasskeyRow[]>([])
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState('')
+  const [passphrase, setPassphrase] = useState('')
   const [busy, setBusy] = useState(false)
   const [renaming, setRenaming] = useState<PasskeyRow | null>(null)
   const [removing, setRemoving] = useState<PasskeyRow | null>(null)
@@ -114,12 +117,13 @@ function PasskeysSection() {
     setBusy(true)
     try {
       if (!webauthn.supported()) throw new Error(t('login.passkeyUnsupported'))
-      const options = await api.passkeyAddStart()
+      const options = await api.passkeyAddStart(passphrase || undefined)
       const response = await webauthn.create(options)
       await api.passkeyAddFinish(response, name.trim())
       toast.success(t('security.passkeyAdded'))
       setAdding(false)
       setName('')
+      setPassphrase('')
       load()
       reload()
     } catch (err) {
@@ -202,6 +206,11 @@ function PasskeysSection() {
             <Field label={t('security.passkeyName')}>
               {(p) => <Input {...p} value={name} maxLength={60} placeholder={t('security.passkeyNamePlaceholder')} onChange={(e) => setName(e.target.value)} autoFocus />}
             </Field>
+            {me.has_password ? (
+              <Field label={t('security.current')} description={t('security.passkeyPassphraseHint')}>
+                {(p) => <PasswordInput {...p} autoComplete="current-password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />}
+              </Field>
+            ) : null}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAdding(false)}>
                 {t('common.cancel')}

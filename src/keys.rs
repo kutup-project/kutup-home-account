@@ -32,35 +32,42 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
     b
 }
 
-/// 32 random bytes from `path`, created (mode 0600) if missing.
-fn load_or_create(path: &Path) -> anyhow::Result<[u8; 32]> {
+pub const KEY_FILES: [&str; 3] = ["pepper.key", "secret.key", "oidc-es256.key"];
+
+/// The 32 bytes in `path`. A missing file is an error: keys are created once, by `init`, and a
+/// server that quietly made a new pepper would turn every passphrase wrong.
+fn read_key(path: &Path) -> anyhow::Result<[u8; 32]> {
     match std::fs::read(path) {
         Ok(b) if b.len() == 32 => Ok(b.try_into().expect("32 bytes")),
         Ok(_) => bail!("{} must hold exactly 32 bytes", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-                }
-            }
-            let key = random_bytes::<32>();
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            opts.open(path)
-                .and_then(|mut f| f.write_all(&key))
-                .with_context(|| format!("creating {}", path.display()))?;
-            tracing::warn!(file = %path.display(), "created a new key file — back it up outside the database copies");
-            Ok(key)
+            bail!("{} is missing: create the key files once with `kutup-home-accounts init` (or restore them from your backup)", path.display())
         }
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Writes 32 random bytes to `path` (mode 0600) unless the file exists. True when it was created.
+fn create_key(path: &Path) -> anyhow::Result<bool> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(path) {
+        Ok(mut f) => f.write_all(&random_bytes::<32>()).with_context(|| format!("writing {}", path.display())).map(|()| true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("creating {}", path.display())),
     }
 }
 
@@ -73,10 +80,22 @@ pub struct Keys {
 }
 
 impl Keys {
+    /// Creates the key files that do not exist yet (`init`); returns the ones it made.
+    pub fn create_missing(dir: &Path) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        let mut made = Vec::new();
+        for name in KEY_FILES {
+            let path = dir.join(name);
+            if create_key(&path)? {
+                made.push(path);
+            }
+        }
+        Ok(made)
+    }
+
     pub fn load(dir: &Path) -> anyhow::Result<Keys> {
-        let pepper = load_or_create(&dir.join("pepper.key"))?;
-        let secret = load_or_create(&dir.join("secret.key"))?;
-        let oidc_bytes = load_or_create(&dir.join("oidc-es256.key"))?;
+        let pepper = read_key(&dir.join("pepper.key"))?;
+        let secret = read_key(&dir.join("secret.key"))?;
+        let oidc_bytes = read_key(&dir.join("oidc-es256.key"))?;
         let oidc = SigningKey::from_bytes(&oidc_bytes.into()).context("oidc-es256.key is not a P-256 scalar")?;
         Ok(Self::from_parts(pepper, secret, oidc))
     }
@@ -181,10 +200,26 @@ mod tests {
     fn key_files() {
         let dir = std::env::temp_dir().join(format!("kha-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        // the server never makes keys on its own: a lost pepper must not be replaced unnoticed
+        let missing = Keys::load(&dir).err().unwrap().to_string();
+        assert!(missing.contains("pepper.key") && missing.contains("init"), "{missing}");
+        assert_eq!(Keys::create_missing(&dir).unwrap().len(), 3);
         let a = Keys::load(&dir).unwrap();
+        assert!(Keys::create_missing(&dir).unwrap().is_empty(), "existing keys are left alone");
         let b = Keys::load(&dir).unwrap();
         assert_eq!(a.pepper, b.pepper);
         assert_eq!(a.kid, b.kid);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&dir), mode(&dir.join("pepper.key"))), (0o700, 0o600));
+        }
+        // one lost file is made again without touching the others
+        std::fs::remove_file(dir.join("secret.key")).unwrap();
+        assert!(Keys::load(&dir).is_err());
+        assert_eq!(Keys::create_missing(&dir).unwrap(), [dir.join("secret.key")]);
+        assert_eq!(Keys::load(&dir).unwrap().pepper, a.pepper);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

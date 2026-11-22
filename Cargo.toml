@@ -37,6 +37,12 @@ webauthn_rp = { version = "=0.3.0", default-features = false, features = ["serde
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 
+# Argon2 at 64 MiB is very slow unoptimised; the tests hash dozens of passphrases.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

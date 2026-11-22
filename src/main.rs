@@ -6,6 +6,7 @@
 //!
 //! Usage:
 //!   kutup-home-accounts [CONFIG]                                run (default /etc/kutup-home-accounts/config.toml)
+//!   kutup-home-accounts init [CONFIG]                           once: create missing key files and the database
 //!   kutup-home-accounts create-user USERNAME [--admin] [CONFIG]   create a user (prompts for the passphrase)
 //!   kutup-home-accounts reset-password USERNAME [CONFIG]        new passphrase, signed out everywhere
 //!   kutup-home-accounts reset-2fa USERNAME [CONFIG]             remove TOTP and recovery codes
@@ -41,6 +42,7 @@ pub fn now() -> i64 {
 }
 
 const USAGE: &str = "usage: kutup-home-accounts [CONFIG]
+       kutup-home-accounts init [CONFIG]
        kutup-home-accounts create-user USERNAME [--admin] [CONFIG]
        kutup-home-accounts reset-password USERNAME [CONFIG]
        kutup-home-accounts reset-2fa USERNAME [CONFIG]
@@ -66,6 +68,7 @@ fn main() -> anyhow::Result<()> {
             println!("secret_sha256 (put it in [[client]] here):   {}", keys::sha256_hex(secret.as_bytes()));
             Ok(())
         }
+        Some("init") => rt()?.block_on(init(config_path(args.get(1).cloned()))),
         Some(cmd @ ("create-user" | "reset-password" | "reset-2fa")) => {
             let Some(username) = args.get(1).cloned() else { bail!("{USAGE}") };
             let rest: Vec<&String> = args.iter().skip(2).collect();
@@ -89,6 +92,25 @@ fn prompt_new_password() -> anyhow::Result<String> {
     Ok(p1)
 }
 
+/// First-time setup (safe to repeat): the key files that are missing, and the database.
+async fn init(path: PathBuf) -> anyhow::Result<()> {
+    let cfg = config::load(&path)?;
+    let made = keys::Keys::create_missing(&cfg.keys_dir).with_context(|| format!("creating key files in {}", cfg.keys_dir.display()))?;
+    for p in &made {
+        println!("created {}", p.display());
+    }
+    keys::Keys::load(&cfg.keys_dir)?;
+    if made.is_empty() {
+        println!("key files in {} are in place", cfg.keys_dir.display());
+    } else {
+        println!("back the key files up now, apart from the database: without them a database backup cannot be used");
+    }
+    let pool = db::open(&cfg.db_path()).await.with_context(|| format!("opening database {}", cfg.db_path().display()))?;
+    println!("database {} is ready ({} users)", cfg.db_path().display(), db::user_count(&pool).await?);
+    pool.close().await;
+    Ok(())
+}
+
 async fn user_command(cmd: &str, admin: bool, username: String, path: PathBuf) -> anyhow::Result<()> {
     let cfg = config::load(&path)?;
     let keys = keys::Keys::load(&cfg.keys_dir)?;
@@ -108,7 +130,7 @@ async fn user_command(cmd: &str, admin: bool, username: String, path: PathBuf) -
             }
             let hash = auth::hash_password(&keys, &prompt_new_password()?)?;
             let uuid = auth::new_uuid();
-            let nu = db::NewUser { uuid: &uuid, username: &username, display_name: "", email: None, password_hash: Some(&hash), is_admin: admin, groups: &[] };
+            let nu = db::NewUser { uuid: &uuid, username: &username, display_name: "", email: None, email_verified: false, password_hash: Some(&hash), is_admin: admin, groups: &[] };
             let id = db::create_user(&pool, &nu, now()).await?.with_context(|| format!("user {username:?} already exists"))?;
             db::log_event(&pool, event("user_created", Some(id)), now()).await?;
             println!("user {username:?} created{}", if admin { " (admin)" } else { "" });
@@ -143,16 +165,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         warn!("no users yet: create one with `kutup-home-accounts create-user USERNAME --admin`");
     }
     let rp = Arc::new(webauthn::RelyingParty::new(&cfg.rp_id(), vec![cfg.public_url.clone()]).map_err(|e| anyhow::anyhow!(e.0))?);
-    let st = api::AppState {
-        cfg: cfg.clone(),
-        pool: pool.clone(),
-        keys,
-        rp,
-        limiter: Arc::default(),
-        pending: Arc::default(),
-        ceremonies: Arc::default(),
-        status: Arc::default(),
-    };
+    let st = api::AppState::new(cfg.clone(), pool.clone(), keys, rp);
     tokio::spawn(dashboard::run(cfg.clone(), pool.clone(), st.status.clone()));
     let hk = st.clone();
     tokio::spawn(async move {
@@ -167,7 +180,12 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     });
     let listener = TcpListener::bind(cfg.listen).await.with_context(|| format!("binding {}", cfg.listen))?;
     info!(listen = %cfg.listen, issuer = %cfg.public_url, clients = cfg.clients.len(), gates = cfg.gates.len(), "kutup-home-accounts running");
-    axum::serve(listener, api::router(st)).with_graceful_shutdown(shutdown()).await?;
+    if !cfg.listen.ip().is_loopback() {
+        warn!(listen = %cfg.listen, "listening beyond this machine: only the reverse proxy should be able to reach this port");
+    }
+    // the peer address decides whether X-Forwarded-* headers are believed (`trusted_proxies`)
+    let app = api::router(st).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    axum::serve(listener, app).with_graceful_shutdown(shutdown()).await?;
     pool.close().await;
     info!("stopped");
     Ok(())

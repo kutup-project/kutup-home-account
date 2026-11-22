@@ -14,7 +14,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::auth::{self, Admin, Limiter, Signed};
+use crate::auth::{self, Admin, Limiter, Rule, Signed};
 use crate::config::{self, Config};
 use crate::db::{self, NewEvent, User};
 use crate::error::{ApiError, ApiResult};
@@ -49,9 +49,26 @@ pub struct AppState {
     pub keys: Arc<Keys>,
     pub rp: Arc<RelyingParty>,
     pub limiter: Arc<Mutex<Limiter>>,
+    /// One per user at most (a new passphrase sign-in replaces the earlier one).
     pub pending: Arc<Mutex<HashMap<String, Pending>>>,
+    /// At most `MAX_CEREMONIES`.
     pub ceremonies: Arc<Mutex<HashMap<Vec<u8>, Ceremony>>>,
+    /// Slots for Argon2 runs (`max_parallel_hashes`).
+    pub hashing: Arc<tokio::sync::Semaphore>,
+    /// How long a request waits for one of those slots before it is turned away.
+    pub hash_wait: Duration,
+    /// Pause before a failed sign-in is answered.
+    pub fail_delay: Duration,
     pub status: crate::dashboard::SharedStatus,
+}
+
+/// WebAuthn ceremonies kept in memory at most; beyond that the one closest to expiry goes.
+pub const MAX_CEREMONIES: usize = 4096;
+
+/// An attempt counted by the limiter before its check ran; `forgive` takes it back on success.
+pub struct Attempt {
+    rules: Vec<Rule>,
+    at: i64,
 }
 
 impl AppState {
@@ -74,10 +91,61 @@ impl AppState {
         }
     }
 
+    pub fn new(cfg: Arc<Config>, pool: SqlitePool, keys: Arc<Keys>, rp: Arc<RelyingParty>) -> AppState {
+        let hashing = Arc::new(tokio::sync::Semaphore::new(cfg.max_parallel_hashes));
+        AppState { cfg, pool, keys, rp, limiter: Arc::default(), pending: Arc::default(), ceremonies: Arc::default(), hashing, hash_wait: Duration::from_secs(10), fail_delay: Duration::from_millis(800), status: Arc::default() }
+    }
+
     pub fn prune_memory(&self) {
         let now = now();
         self.pending.lock().unwrap().retain(|_, p| p.expires > now);
         self.ceremonies.lock().unwrap().retain(|_, c| c.expires > now);
+        self.limiter.lock().unwrap().prune(now);
+    }
+
+    /// Counts an attempt under `rules` before the check it guards; refused when a limit is reached.
+    /// Checking and counting happen under one lock, so parallel requests cannot pass a limit.
+    pub fn attempt(&self, rules: Vec<Rule>) -> ApiResult<Attempt> {
+        let at = now();
+        if self.limiter.lock().unwrap().begin(&rules, at) { Ok(Attempt { rules, at }) } else { Err(ApiError::TooManyRequests) }
+    }
+
+    pub fn forgive(&self, a: Attempt) {
+        self.limiter.lock().unwrap().forgive(&a.rules, a.at);
+    }
+
+    /// Checks a passphrase guess for `user` under the sign-in limits (it counts unless it is right).
+    pub async fn check_passphrase(&self, user: &User, headers: &HeaderMap, password: String) -> ApiResult<bool> {
+        if password.chars().count() > auth::MAX_PASSWORD_CHARS {
+            return Ok(false);
+        }
+        let ip = auth::client_ip(headers).unwrap_or_else(|| "-".into());
+        let attempt = self.attempt(auth::password_rules(&user.username, &ip, known(self, headers, user)))?;
+        let ok = match auth::verify_password_async(self, password, user.password_hash.clone()).await {
+            Ok(ok) => ok,
+            Err(e) => {
+                self.forgive(attempt);
+                return Err(e);
+            }
+        };
+        if ok {
+            self.forgive(attempt);
+        }
+        Ok(ok)
+    }
+
+    /// Changes to how an account is signed in to need a sign-in within the last
+    /// `RECENT_AUTH_SECS`, or the current passphrase.
+    pub async fn require_recent_auth(&self, s: &Signed, headers: &HeaderMap, password: Option<String>) -> ApiResult<()> {
+        if now() - s.session.created_at <= auth::RECENT_AUTH_SECS {
+            return Ok(());
+        }
+        match password.filter(|p| !p.is_empty()) {
+            Some(p) if s.user.password_hash.is_some() => {
+                if self.check_passphrase(&s.user, headers, p).await? { Ok(()) } else { Err(ApiError::WrongPassword) }
+            }
+            _ => Err(ApiError::ReauthRequired),
+        }
     }
 }
 
@@ -123,7 +191,7 @@ pub fn router(st: AppState) -> Router {
                 .service(files),
         );
     }
-    app.with_state(st)
+    app.with_state(st.clone())
         .layer(TraceLayer::new_for_http())
         .layer(header_layer(
             header::CONTENT_SECURITY_POLICY,
@@ -133,6 +201,8 @@ pub fn router(st: AppState) -> Router {
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::REFERRER_POLICY, "no-referrer"))
         .layer(header_layer(header::X_FRAME_OPTIONS, "DENY"))
+        // outermost: decides which forwarded headers the handlers get to see
+        .layer(axum::middleware::from_fn_with_state(st, auth::forwarded_layer))
 }
 
 fn header_layer(name: header::HeaderName, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {
@@ -141,7 +211,7 @@ fn header_layer(name: header::HeaderName, value: &'static str) -> SetResponseHea
 
 fn user_json(u: &User) -> Value {
     json!({
-        "id": u.id, "uuid": u.uuid, "username": u.username, "display_name": u.display_name, "email": u.email,
+        "id": u.id, "uuid": u.uuid, "username": u.username, "display_name": u.display_name, "email": u.email, "email_verified": u.email_verified,
         "is_admin": u.is_admin, "disabled": u.disabled, "groups": u.groups(), "has_password": u.password_hash.is_some(),
         "created_at": u.created_at, "last_login_at": u.last_login_at,
     })
@@ -175,8 +245,12 @@ fn known(st: &AppState, headers: &HeaderMap, user: &User) -> bool {
     auth::read_cookie(headers, auth::known_cookie_name(st.cfg.cookie_secure)).is_some_and(|v| v == auth::known_mark(&st.keys, &user.uuid))
 }
 
-/// Creates the account session; sets the session and known-client cookies.
+/// Creates the account session; sets the session and known-client cookies. A session this
+/// browser already had is ended: the new one takes its place.
 async fn sign_in(st: &AppState, user: &User, method: &str, headers: &HeaderMap) -> ApiResult<Response> {
+    if let Some(old) = auth::current(st, headers).await? {
+        db::delete_session(&st.pool, old.user.id, old.session.id).await?;
+    }
     let token = auth::new_token();
     let now = now();
     let ip = auth::client_ip(headers);
@@ -194,7 +268,7 @@ async fn sign_in(st: &AppState, user: &User, method: &str, headers: &HeaderMap) 
         now,
     )
     .await?;
-    st.limiter.lock().unwrap().record_success(&user.username, ip.as_deref().unwrap_or("-"));
+    st.limiter.lock().unwrap().clear(&auth::pair_key(&user.username, ip.as_deref().unwrap_or("-")));
     st.event(Some(user), "sign_in", Some(json!({ "method": method })), headers).await;
     let secure = st.cfg.cookie_secure;
     let mut res = StatusCode::NO_CONTENT.into_response();
@@ -207,20 +281,19 @@ async fn sign_in(st: &AppState, user: &User, method: &str, headers: &HeaderMap) 
     Ok(res)
 }
 
-async fn failed(st: &AppState, user: Option<&User>, username: &str, ip: &str, is_known: bool, why: &str, headers: &HeaderMap) -> ApiError {
-    st.limiter.lock().unwrap().record_failure(username, ip, is_known, now());
-    let mut e = NewEvent {
+/// Logs a failed sign-in and slows the answer down. (The limiter counted the attempt before it ran.)
+async fn failed(st: &AppState, user: Option<&User>, username: &str, why: &str, headers: &HeaderMap) -> ApiError {
+    let (ip, ua) = (auth::client_ip(headers), auth::user_agent(headers));
+    let e = NewEvent {
         user_id: user.map(|u| u.id),
         username: Some(username),
         kind: "sign_in_failed",
         detail: Some(json!({ "reason": why }).to_string()),
-        ip: Some(ip),
-        user_agent: None,
+        ip: ip.as_deref(),
+        user_agent: ua.as_deref(),
     };
-    let ua = auth::user_agent(headers);
-    e.user_agent = ua.as_deref();
     let _ = db::log_event(&st.pool, e, now()).await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(st.fail_delay).await;
     ApiError::WrongPassword
 }
 
@@ -232,21 +305,34 @@ struct LoginBody {
 
 async fn login(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<LoginBody>) -> ApiResult<Response> {
     auth::check_origin(&axum::http::Method::POST, &headers, &st.cfg.public_url)?;
+    // nothing is looked up, hashed or logged for a name or passphrase no account can have
     let username = b.username.trim().to_string();
+    if auth::check_username(&username).is_err() || b.password.chars().count() > auth::MAX_PASSWORD_CHARS {
+        return Err(ApiError::WrongPassword);
+    }
     let ip = auth::client_ip(&headers).unwrap_or_else(|| "-".into());
     let user = db::user_by_name(&st.pool, &username).await?;
     let is_known = user.as_ref().is_some_and(|u| known(&st, &headers, u));
-    if st.limiter.lock().unwrap().locked(&username, &ip, is_known, now()) {
-        return Err(ApiError::TooManyRequests);
-    }
-    let ok = auth::verify_password_async(&st, b.password, user.as_ref().and_then(|u| u.password_hash.clone())).await;
+    let attempt = st.attempt(auth::password_rules(&username, &ip, is_known))?;
+    let ok = match auth::verify_password_async(&st, b.password, user.as_ref().and_then(|u| u.password_hash.clone())).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            st.forgive(attempt);
+            return Err(e);
+        }
+    };
     let user = match user {
         Some(u) if ok && !u.disabled => u,
-        u => return Err(failed(&st, u.as_ref(), &username, &ip, is_known, "password", &headers).await),
+        u => return Err(failed(&st, u.as_ref(), &username, "password", &headers).await),
     };
+    st.forgive(attempt);
     if db::get_totp(&st.pool, user.id).await?.is_some_and(|t| t.confirmed) {
         let token = auth::new_token();
-        st.pending.lock().unwrap().insert(auth::hash_token(&token), Pending { user_id: user.id, expires: now() + 300, attempts: 0 });
+        let now = now();
+        let mut p = st.pending.lock().unwrap();
+        // one live second step per user: starting again ends the earlier one
+        p.retain(|_, x| x.user_id != user.id && x.expires > now);
+        p.insert(auth::hash_token(&token), Pending { user_id: user.id, expires: now + 300, attempts: 0 });
         return Ok(Json(json!({ "second_factor": "totp", "token": token })).into_response());
     }
     sign_in(&st, &user, "password", &headers).await
@@ -261,6 +347,14 @@ struct TotpLoginBody {
 
 async fn login_totp(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<TotpLoginBody>) -> ApiResult<Response> {
     auth::check_origin(&axum::http::Method::POST, &headers, &st.cfg.public_url)?;
+    let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let recovery = b.recovery_code.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if code.is_none() && recovery.is_none() {
+        return Err(ApiError::BadRequest("code required".into()));
+    }
+    if code.or(recovery).is_some_and(|c| c.len() > 64) {
+        return Err(ApiError::BadRequest("that is not a code".into()));
+    }
     let key = auth::hash_token(&b.token);
     let user_id = {
         let mut p = st.pending.lock().unwrap();
@@ -277,24 +371,25 @@ async fn login_totp(State(st): State<AppState>, headers: HeaderMap, Json(b): Jso
     };
     let user = db::user_by_id(&st.pool, user_id).await?.filter(|u| !u.disabled).ok_or(ApiError::Unauthorized)?;
     let ip = auth::client_ip(&headers).unwrap_or_else(|| "-".into());
-    let method = if let Some(code) = b.code.as_deref().filter(|c| !c.trim().is_empty()) {
+    // per account, whatever the token or address: asking for new tokens buys no extra guesses
+    let is_known = known(&st, &headers, &user);
+    let attempt = st.attempt(auth::second_factor_rules(user.id, &ip, is_known))?;
+    let method = if let Some(code) = code {
         let t = db::get_totp(&st.pool, user.id).await?.filter(|t| t.confirmed).ok_or(ApiError::Unauthorized)?;
         let secret = st.keys.open(&t.secret)?;
         let step = totp::matching_step(&secret, code, now() as u64);
         match step {
             Some(s) if db::use_totp_step(&st.pool, user.id, s, false).await? => "password+totp",
-            _ => return Err(failed(&st, Some(&user), &user.username, &ip, known(&st, &headers, &user), "totp", &headers).await),
+            _ => return Err(failed(&st, Some(&user), &user.username, "totp", &headers).await),
         }
-    } else if let Some(code) = b.recovery_code.as_deref() {
-        if db::use_recovery_code(&st.pool, user.id, &totp::recovery_mac(&st.keys, code), now()).await? {
-            st.event(Some(&user), "recovery_code_used", Some(json!({ "left": db::recovery_codes_left(&st.pool, user.id).await? })), &headers).await;
-            "password+recovery"
-        } else {
-            return Err(failed(&st, Some(&user), &user.username, &ip, known(&st, &headers, &user), "recovery code", &headers).await);
-        }
+    } else if db::use_recovery_code(&st.pool, user.id, &totp::recovery_mac(&st.keys, recovery.unwrap_or_default()), now()).await? {
+        st.event(Some(&user), "recovery_code_used", Some(json!({ "left": db::recovery_codes_left(&st.pool, user.id).await? })), &headers).await;
+        "password+recovery"
     } else {
-        return Err(ApiError::BadRequest("code required".into()));
+        return Err(failed(&st, Some(&user), &user.username, "recovery code", &headers).await);
     };
+    st.forgive(attempt);
+    st.limiter.lock().unwrap().clear(&auth::second_factor_key(user.id, is_known));
     st.pending.lock().unwrap().remove(&key);
     sign_in(&st, &user, method, &headers).await
 }
@@ -306,8 +401,15 @@ struct CeremonyBody {
 }
 
 fn begin(st: &AppState, kind: CeremonyKind, started: webauthn::Started) -> Json<Value> {
-    st.prune_memory();
-    st.ceremonies.lock().unwrap().insert(started.challenge, Ceremony { kind, state: started.state, expires: now() + 300 });
+    let now = now();
+    let mut c = st.ceremonies.lock().unwrap();
+    // one registration in progress per user; nothing expired is kept
+    c.retain(|_, x| x.expires > now && !(matches!(x.kind, CeremonyKind::Register { .. }) && x.kind == kind));
+    while c.len() >= MAX_CEREMONIES {
+        let Some(oldest) = c.iter().min_by_key(|(_, x)| x.expires).map(|(k, _)| k.clone()) else { break };
+        c.remove(&oldest);
+    }
+    c.insert(started.challenge, Ceremony { kind, state: started.state, expires: now + auth::CEREMONY_SECS });
     Json(serde_json::from_str::<Value>(&started.options_json).unwrap_or(Value::Null))
 }
 
@@ -321,6 +423,9 @@ fn take_ceremony(st: &AppState, challenge: &[u8], kind: &CeremonyKind) -> ApiRes
 
 async fn passkey_login_start(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     auth::check_origin(&axum::http::Method::POST, &headers, &st.cfg.public_url)?;
+    // anyone may start one, so each address gets only so many per ceremony lifetime
+    let ip = auth::client_ip(&headers).unwrap_or_else(|| "-".into());
+    st.attempt(auth::ceremony_rules(&ip))?;
     let started = webauthn::start_login(&st.rp).map_err(|e| ApiError::Internal(anyhow::anyhow!(e.0)))?;
     Ok(begin(&st, CeremonyKind::Login, started))
 }
@@ -330,7 +435,6 @@ async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Js
     let raw = serde_json::to_vec(&b.response).unwrap_or_default();
     let resp = webauthn::LoginResponse::parse(&raw).map_err(|e| ApiError::BadRequest(format!("passkey answer: {e}")))?;
     let state = take_ceremony(&st, &resp.challenge().map_err(|e| ApiError::BadRequest(e.0))?, &CeremonyKind::Login)?;
-    let ip = auth::client_ip(&headers).unwrap_or_else(|| "-".into());
     let key = db::passkey_by_credential(&st.pool, &resp.credential_id()).await?;
     let user = match &key {
         Some(k) => db::user_by_id(&st.pool, k.user_id).await?,
@@ -342,7 +446,7 @@ async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Js
     };
     let handle = auth::uuid_bytes(&user.uuid).ok_or(ApiError::Internal(anyhow::anyhow!("bad uuid")))?;
     if user.disabled || key.compromised || resp.user_handle() != handle {
-        return Err(failed(&st, Some(&user), &user.username, &ip, true, "passkey not usable", &headers).await);
+        return Err(failed(&st, Some(&user), &user.username, "passkey not usable", &headers).await);
     }
     let stored = webauthn::StoredKey { credential_id: &key.credential_id, user: handle, static_state: &key.static_state, dynamic_state: &key.dynamic_state };
     match webauthn::finish_login(&st.rp, &state, &resp, stored) {
@@ -357,7 +461,7 @@ async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Js
         }
         Err(webauthn::Refusal::Invalid(e)) => {
             tracing::info!("passkey sign-in refused: {e}");
-            Err(failed(&st, Some(&user), &user.username, &ip, true, "passkey", &headers).await)
+            Err(failed(&st, Some(&user), &user.username, "passkey", &headers).await)
         }
     }
 }
@@ -391,26 +495,42 @@ struct MeBody {
     email: Option<String>,
 }
 
-fn check_profile(display_name: &Option<String>, email: &Option<String>) -> ApiResult<()> {
-    if display_name.as_ref().is_some_and(|d| d.chars().count() > 80) {
-        return Err(ApiError::BadRequest("display name: up to 80 characters".into()));
+/// Display name: up to 80 characters, no control characters. Email: printable ASCII with an `@`
+/// (it is sent on in HTTP headers and compared without regard to case).
+fn check_profile(display_name: Option<&str>, email: Option<&str>) -> ApiResult<()> {
+    if display_name.is_some_and(|d| d.chars().count() > 80 || d.chars().any(char::is_control)) {
+        return Err(ApiError::BadRequest("display name: up to 80 characters, no control characters".into()));
     }
-    if email.as_ref().is_some_and(|e| !e.is_empty() && (e.len() > 254 || !e.contains('@') || e.contains(char::is_whitespace))) {
+    let bad_email = |e: &str| {
+        let at = e.find('@');
+        e.len() > 254 || !e.chars().all(|c| c.is_ascii_graphic()) || at.is_none_or(|i| i == 0 || i == e.len() - 1)
+    };
+    if email.is_some_and(|e| !e.is_empty() && bad_email(e)) {
         return Err(ApiError::BadRequest("email address looks wrong".into()));
     }
     Ok(())
 }
 
+/// A database error from writing a user: an address that another account has is the user's
+/// mistake, not ours.
+fn user_write_error(e: sqlx::Error) -> ApiError {
+    match e {
+        sqlx::Error::Database(d) if d.is_unique_violation() => ApiError::Conflict("that email address belongs to another account"),
+        e => e.into(),
+    }
+}
+
 async fn update_me(s: Signed, State(st): State<AppState>, Json(b): Json<MeBody>) -> ApiResult<StatusCode> {
-    check_profile(&b.display_name, &b.email)?;
+    let display_name = b.display_name.map(|d| d.trim().to_string());
+    let email = b.email.map(|e| Some(e.trim().to_string()).filter(|e| !e.is_empty()));
+    check_profile(display_name.as_deref(), email.as_ref().and_then(|e| e.as_deref()))?;
     let patch = db::UserPatch {
-        display_name: b.display_name.map(|d| d.trim().to_string()),
-        email: b.email.map(|e| Some(e.trim().to_string()).filter(|e| !e.is_empty())),
-        is_admin: None,
-        disabled: None,
-        groups: None,
+        display_name,
+        // an address the user types is theirs to claim, not confirmed; one left as it is keeps its mark
+        email: email.filter(|e| *e != s.user.email).map(|e| (e, false)),
+        ..Default::default()
     };
-    db::update_user(&st.pool, s.user.id, &patch, now()).await?;
+    db::update_user(&st.pool, s.user.id, &patch, now()).await.map_err(user_write_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -422,10 +542,13 @@ struct PasswordBody {
 
 async fn change_password(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<PasswordBody>) -> ApiResult<StatusCode> {
     auth::check_new_password(&b.new)?;
-    if let Some(hash) = s.user.password_hash.clone()
-        && !auth::verify_password_async(&st, b.current.unwrap_or_default(), Some(hash)).await
-    {
-        return Err(ApiError::WrongPassword);
+    if s.user.password_hash.is_some() {
+        if !st.check_passphrase(&s.user, &headers, b.current.unwrap_or_default()).await? {
+            return Err(ApiError::WrongPassword);
+        }
+    } else {
+        // a first passphrase is a new way in: only right after signing in (with a passkey)
+        st.require_recent_auth(&s, &headers, None).await?;
     }
     let hash = auth::hash_password_async(&st, b.new).await?;
     db::set_password(&st.pool, s.user.id, Some(&hash), now()).await?;
@@ -466,7 +589,14 @@ async fn passkeys(s: Signed, State(st): State<AppState>) -> ApiResult<Json<Value
     })).collect::<Vec<_>>())))
 }
 
-async fn passkey_add_start(s: Signed, State(st): State<AppState>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+struct PasskeyStartBody {
+    /// The current passphrase, when the sign-in is not recent.
+    password: Option<String>,
+}
+
+async fn passkey_add_start(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<PasskeyStartBody>) -> ApiResult<Json<Value>> {
+    st.require_recent_auth(&s, &headers, b.password).await?;
     let existing = db::list_passkeys(&st.pool, s.user.id).await?;
     if existing.len() >= 10 {
         return Err(ApiError::BadRequest("up to 10 passkeys".into()));
@@ -482,7 +612,7 @@ async fn passkey_add_finish(s: Signed, State(st): State<AppState>, headers: Head
     let challenge = webauthn::registration_challenge(&raw).map_err(|e| ApiError::BadRequest(format!("passkey answer: {e}")))?;
     let state = take_ceremony(&st, &challenge, &CeremonyKind::Register { user_id: s.user.id })?;
     let key = webauthn::finish_registration(&st.rp, &state, &raw).map_err(|e| ApiError::BadRequest(e.0))?;
-    let name = b.name.map(|n| n.trim().chars().take(60).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Passkey".into());
+    let name = b.name.map(|n| n.trim().chars().filter(|c| !c.is_control()).take(60).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Passkey".into());
     let id = db::add_passkey(
         &st.pool,
         &db::NewPasskey {
@@ -513,8 +643,8 @@ struct NameBody {
 
 async fn passkey_rename(s: Signed, State(st): State<AppState>, Path(id): Path<i64>, Json(b): Json<NameBody>) -> ApiResult<StatusCode> {
     let name = b.name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err(ApiError::BadRequest("name: 1-60 characters".into()));
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest("name: 1-60 characters, no control characters".into()));
     }
     if db::rename_passkey(&st.pool, s.user.id, id, name).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound) }
 }
@@ -577,7 +707,7 @@ struct PasswordConfirm {
 }
 
 async fn totp_disable(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<PasswordConfirm>) -> ApiResult<StatusCode> {
-    if !auth::verify_password_async(&st, b.password, s.user.password_hash.clone()).await {
+    if !st.check_passphrase(&s.user, &headers, b.password).await? {
         return Err(ApiError::WrongPassword);
     }
     if db::delete_totp(&st.pool, s.user.id).await? {
@@ -590,7 +720,7 @@ async fn recovery_regenerate(s: Signed, State(st): State<AppState>, headers: Hea
     if !db::get_totp(&st.pool, s.user.id).await?.is_some_and(|t| t.confirmed) {
         return Err(ApiError::BadRequest("two-step sign-in is off".into()));
     }
-    if !auth::verify_password_async(&st, b.password, s.user.password_hash.clone()).await {
+    if !st.check_passphrase(&s.user, &headers, b.password).await? {
         return Err(ApiError::WrongPassword);
     }
     let codes = new_recovery_codes(&st, &s.user).await?;
@@ -656,7 +786,7 @@ async fn admin_create_user(a: Admin, State(st): State<AppState>, headers: Header
     let username = b.username.trim().to_string();
     auth::check_username(&username)?;
     let email = b.email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
-    check_profile(&Some(b.display_name.clone()), &email)?;
+    check_profile(Some(&b.display_name), email.as_deref())?;
     let groups = check_groups(&b.groups)?;
     let hash = match b.password {
         Some(p) if !p.is_empty() => {
@@ -671,11 +801,12 @@ async fn admin_create_user(a: Admin, State(st): State<AppState>, headers: Header
         username: &username,
         display_name: b.display_name.trim(),
         email: email.as_deref(),
+        email_verified: true,
         password_hash: hash.as_deref(),
         is_admin: b.is_admin,
         groups: &groups,
     };
-    let id = db::create_user(&st.pool, &nu, now()).await?.ok_or(ApiError::Conflict("username is taken"))?;
+    let id = db::create_user(&st.pool, &nu, now()).await.map_err(user_write_error)?.ok_or(ApiError::Conflict("username is taken"))?;
     st.event(Some(&a.0.user), "user_created", Some(json!({ "username": username, "admin": b.is_admin })), &headers).await;
     Ok(Json(json!({ "id": id })))
 }
@@ -691,7 +822,8 @@ struct UserPatchBody {
 
 async fn admin_update_user(a: Admin, State(st): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(b): Json<UserPatchBody>) -> ApiResult<StatusCode> {
     let target = db::user_by_id(&st.pool, id).await?.ok_or(ApiError::NotFound)?;
-    check_profile(&b.display_name, &b.email)?;
+    let email = b.email.map(|e| Some(e.trim().to_string()).filter(|e| !e.is_empty()));
+    check_profile(b.display_name.as_deref(), email.as_ref().and_then(|e| e.as_deref()))?;
     let demoting = (b.is_admin == Some(false) || b.disabled == Some(true)) && target.is_admin && !target.disabled;
     if demoting && db::admin_count(&st.pool).await? <= 1 {
         return Err(ApiError::BadRequest("keep at least one active admin".into()));
@@ -701,12 +833,13 @@ async fn admin_update_user(a: Admin, State(st): State<AppState>, headers: Header
     }
     let patch = db::UserPatch {
         display_name: b.display_name.map(|d| d.trim().to_string()),
-        email: b.email.map(|e| Some(e.trim().to_string()).filter(|e| !e.is_empty())),
+        // an address an admin saves counts as confirmed
+        email: email.map(|e| (e, true)),
         is_admin: b.is_admin,
         disabled: b.disabled,
         groups: b.groups.as_deref().map(check_groups).transpose()?,
     };
-    db::update_user(&st.pool, id, &patch, now()).await?;
+    db::update_user(&st.pool, id, &patch, now()).await.map_err(user_write_error)?;
     st.event(Some(&a.0.user), "user_updated", Some(json!({ "username": target.username })), &headers).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -734,9 +867,8 @@ async fn admin_set_password(a: Admin, State(st): State<AppState>, headers: Heade
     let target = db::user_by_id(&st.pool, id).await?.ok_or(ApiError::NotFound)?;
     let hash = auth::hash_password_async(&st, b.password).await?;
     db::set_password(&st.pool, id, Some(&hash), now()).await?;
-    if id != a.0.user.id {
-        db::delete_other_sessions(&st.pool, id, None).await?;
-    }
+    // everyone signed in with the old passphrase is out; an admin changing their own keeps this session
+    db::delete_other_sessions(&st.pool, id, (id == a.0.user.id).then_some(a.0.session.id)).await?;
     st.event(Some(&a.0.user), "admin_password_reset", Some(json!({ "username": target.username })), &headers).await;
     Ok(StatusCode::NO_CONTENT)
 }
