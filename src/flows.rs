@@ -194,6 +194,8 @@ async fn oidc_code_flow_with_pkce() {
     // a wrong secret did not burn the code? it did not reach the code at all
     let r = call(&app, "POST", "/oauth2/token", None, Some(form(&code, "books-secret")), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let recorded: Vec<String> = sqlx::query_scalar("SELECT client_id FROM app_accounts").fetch_all(&st.pool).await.unwrap();
+    assert_eq!(recorded, ["books"], "the code exchange records who uses the client");
     let id_token = r.body["id_token"].as_str().unwrap();
     let claims = st.keys.verify_own_jwt(id_token).unwrap();
     assert_eq!(claims["aud"], "books");
@@ -313,7 +315,8 @@ async fn admin_guards() {
     let k = password_login(&app, "kid", "another long pass").await;
     assert_eq!(call(&app, "GET", "/api/admin/users", Some(&k), None, &[]).await.status, StatusCode::FORBIDDEN);
     let apps = call(&app, "GET", "/api/me", Some(&k), None, &[]).await.body["apps"].clone();
-    assert_eq!(apps.as_array().unwrap().len(), 1, "books only; media needs the media group: {apps}");
+    let ids: Vec<&str> = apps.as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["kutup:account", "books"], "media needs the media group");
     let _ = totp::new_secret();
 }
 
@@ -679,4 +682,72 @@ async fn oidc_code_reuse_and_reauthentication() {
 
 fn urlencode(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+#[tokio::test]
+async fn apps_endpoint() {
+    let (app, st) = setup().await;
+    let alice = add_user(&st, "alice", "correct horse battery", false, &["media"]).await;
+    let carol = add_user(&st, "carol", "correct horse battery", false, &[]).await;
+    let dave = add_user(&st, "dave", "correct horse battery", false, &[]).await;
+    let subject = async |id| db::user_by_id(&st.pool, id).await.unwrap().unwrap().uuid;
+    let (alice_sub, carol_sub, dave_sub) = (subject(alice).await, subject(carol).await, subject(dave).await);
+    let ask = async |body: String| call(&app, "POST", "/oauth2/apps", None, Some(Value::String(body)), &[]).await;
+    let of = async |sub: &str| ask(format!("client_id=books&client_secret=books-secret&sub={sub}")).await;
+    let ids = |r: &Res| -> Vec<String> { r.body["apps"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect() };
+
+    let discovery = call(&app, "GET", "/.well-known/openid-configuration", None, None, &[]).await.body;
+    assert_eq!(discovery["kutup_apps_endpoint"], format!("{ORIGIN}/oauth2/apps"));
+
+    // an account that never signed in to the asking client looks like one that does not exist
+    let nobody = of("no-such-subject").await;
+    assert_eq!((nobody.status, &nobody.body), (StatusCode::OK, &json!({ "apps": [] })));
+    assert_eq!(of(&alice_sub).await.body, nobody.body);
+
+    for id in [alice, carol] {
+        db::record_app_sign_in(&st.pool, "books", id, now()).await.unwrap();
+        db::record_app_sign_in(&st.pool, "books", id, now()).await.unwrap(); // every sign-in does
+    }
+    let r = of(&alice_sub).await;
+    assert_eq!(r.headers[header::CACHE_CONTROL], "no-store");
+    // "spa" has no url and is not listed
+    assert_eq!(ids(&r), ["kutup:account", "books", "gate:media.example.com"]);
+    assert_eq!(ids(&of(&carol_sub).await), ["kutup:account", "books"], "the gate is for the group media");
+    assert!(!r.body.to_string().contains("alice"), "nothing about the person");
+    assert_eq!(of(&dave_sub).await.body, nobody.body);
+
+    // the provider's own page shows the same list
+    let cookie = password_login(&app, "alice", "correct horse battery").await;
+    assert_eq!(call(&app, "GET", "/api/me", Some(&cookie), None, &[]).await.body["apps"], r.body["apps"]);
+
+    for refused in ["client_id=books", "client_id=books&client_secret=wrong", "client_id=spa", "client_id=ghost&client_secret=x", ""] {
+        assert_eq!(ask(format!("{refused}&sub={alice_sub}")).await.status, StatusCode::UNAUTHORIZED, "{refused}");
+    }
+    assert_eq!(ask("client_id=books&client_secret=books-secret".into()).await.status, StatusCode::BAD_REQUEST);
+
+    sqlx::query("UPDATE users SET groups = '[]' WHERE id = ?").bind(alice).execute(&st.pool).await.unwrap();
+    assert_eq!(ids(&of(&alice_sub).await), ["kutup:account", "books"], "a group change shows at once");
+    sqlx::query("UPDATE users SET disabled = 1 WHERE id = ?").bind(alice).execute(&st.pool).await.unwrap();
+    assert_eq!(of(&alice_sub).await.body, nobody.body);
+
+    // the asking client's own groups hold as well
+    let mut cfg = config::test_config();
+    cfg.clients[0].allowed_groups = vec!["media".into()];
+    let mut restricted = st.clone();
+    restricted.cfg = Arc::new(cfg);
+    let body = Some(Value::String(format!("client_id=books&client_secret=books-secret&sub={carol_sub}")));
+    assert_eq!(call(&api::router(restricted), "POST", "/oauth2/apps", None, body, &[]).await.body, nobody.body);
+}
+
+#[tokio::test]
+async fn app_accounts_are_filled_from_the_security_log() {
+    let (_, st) = setup().await;
+    let id = add_user(&st, "alice", "correct horse battery", false, &[]).await;
+    for (kind, detail) in [("app_sign_in", r#"{"client":"books"}"#), ("app_sign_in", r#"{"gate":"media.example.com"}"#), ("app_denied", r#"{"client":"spa"}"#)] {
+        sqlx::query("INSERT INTO security_events (user_id, kind, detail, created_at) VALUES (?, ?, ?, 7)").bind(id).bind(kind).bind(detail).execute(&st.pool).await.unwrap();
+    }
+    let backfill = include_str!("../migrations/0005_app_accounts.sql").split_once("INSERT OR IGNORE").unwrap().1;
+    sqlx::query(sqlx::AssertSqlSafe(format!("INSERT OR IGNORE{backfill}"))).execute(&st.pool).await.unwrap();
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as("SELECT client_id, user_id, first_sign_in_at FROM app_accounts").fetch_all(&st.pool).await.unwrap();
+    assert_eq!(rows, [("books".to_string(), id, 7)]);
 }

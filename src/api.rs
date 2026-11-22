@@ -15,7 +15,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, Admin, Limiter, Rule, Signed};
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::db::{self, NewEvent, User};
 use crate::error::{ApiError, ApiResult};
 use crate::keys::Keys;
@@ -215,24 +215,6 @@ fn user_json(u: &User) -> Value {
         "is_admin": u.is_admin, "disabled": u.disabled, "groups": u.groups(), "has_password": u.password_hash.is_some(),
         "created_at": u.created_at, "last_login_at": u.last_login_at,
     })
-}
-
-/// Apps this user may open, for the launcher.
-pub fn launcher(cfg: &Config, u: &User) -> Vec<Value> {
-    let groups = u.groups();
-    let mut apps: Vec<Value> = cfg
-        .clients
-        .iter()
-        .filter(|c| c.url.is_some() && config::allowed(&c.allowed_groups, &groups, u.is_admin))
-        .map(|c| json!({ "name": c.name, "url": c.url, "kind": "oidc" }))
-        .collect();
-    apps.extend(
-        cfg.gates
-            .iter()
-            .filter(|g| g.launcher && config::allowed(&g.allowed_groups, &groups, u.is_admin))
-            .map(|g| json!({ "name": g.name, "url": format!("https://{}/", g.host), "kind": "gate" })),
-    );
-    apps
 }
 
 async fn info(State(st): State<AppState>) -> Json<Value> {
@@ -483,7 +465,7 @@ async fn me(s: Signed, State(st): State<AppState>) -> ApiResult<Json<Value>> {
     v["totp"] = json!(totp);
     v["recovery_codes_left"] = json!(if totp { db::recovery_codes_left(&st.pool, s.user.id).await? } else { 0 });
     v["passkeys"] = json!(db::list_passkeys(&st.pool, s.user.id).await?.len());
-    v["apps"] = json!(launcher(&st.cfg, &s.user));
+    v["apps"] = json!(crate::apps::for_user(&st.cfg, &s.user));
     v["name"] = json!(st.cfg.name);
     v["version"] = json!(env!("CARGO_PKG_VERSION"));
     Ok(Json(v))

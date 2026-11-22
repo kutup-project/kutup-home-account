@@ -43,19 +43,22 @@ static_dir = "/usr/local/share/kutup-home-accounts/web"
 # id = "books"
 # name = "Books"
 # url = "https://books.example.com/"
+# icon = "book"
 # redirect_uris = ["https://books.example.com/auth/kutup/callback"]
 # post_logout_redirect_uris = ["https://books.example.com/"]
 # secret_sha256 = "…"
 # allowed_groups = []
 
 # A host behind the reverse proxy's forward auth ("sign in first"). `allowed_groups` empty means
-# every user; admins always pass. `launcher = false` hides it from the app launcher.
+# every user; admins always pass. `launcher = false` hides it from the launcher and the app
+# switcher. `icon` (also for clients) is a glyph there: account, book, chat, code, cpu, download, film, files, globe, home, music, photos, search, server, subtitles, tv.
 #
 # [[gate]]
 # host = "media.example.com"
 # name = "Media"
 # allowed_groups = ["media"]
 # launcher = true
+# icon = "film"
 
 # Home dashboard: groups of service cards with status checks.
 # `url` is the card's link and, by default, what is checked (GET; any status below 500 is "up").

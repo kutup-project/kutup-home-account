@@ -14,6 +14,7 @@
 //!   kutup-home-accounts licenses                                print the third-party licence notices
 
 mod api;
+mod apps;
 mod auth;
 mod config;
 mod dashboard;

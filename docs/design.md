@@ -66,10 +66,14 @@ sits behind a reverse proxy. Home edition: no E2EE.
 - A used code is remembered for an hour; a second use revokes the access token the first gave.
 - Logout ends the session at once only with an `id_token_hint` issued to the signed-in user;
   otherwise a confirmation page posts back (Origin-checked), so a link cannot sign anyone out.
+- Apps (`src/apps.rs`): one function decides what an account may open. `/api/me` gives it to the
+  account page, `POST /oauth2/apps` to clients (client authentication; only for accounts in
+  `app_accounts`, the record of who has signed in to which client).
 - Client side (recommended): each app keeps its client secret in a file readable only by its
   service user (for example `/etc/<app>/oidc-secret`, loaded with systemd `LoadCredential`) and
-  may link existing local users by `preferred_username` on first sign-in. The `groups` claim
-  can be mapped to roles in the app (for example group `admins` → administrator).
+  finds its local user by `sub` only. An existing local user is linked on purpose, never by
+  `preferred_username`: names can be changed and chosen. The `groups` claim can be mapped to
+  roles in the app (for example group `admins` → administrator).
 
 ## Gate (Caddy forward_auth)
 

@@ -1,5 +1,6 @@
 //! OpenID Connect provider: authorization code flow (+ PKCE), ES256 ID tokens, userinfo,
-//! RP-initiated logout. Clients come from the config file.
+//! RP-initiated logout, and the apps endpoint of the app switcher. Clients come from the config
+//! file.
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -16,7 +17,7 @@ use crate::api::AppState;
 use crate::config::{self, Client};
 use crate::db::{self, OidcCode, TakenCode, User};
 use crate::error::ApiError;
-use crate::{auth, keys, now};
+use crate::{apps, auth, keys, now};
 
 const CODE_TTL: i64 = 60;
 const TOKEN_TTL: i64 = 3600;
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .route("/oauth2/token", post(token))
         .route("/oauth2/userinfo", get(userinfo).post(userinfo))
         .route("/oauth2/logout", get(logout).post(logout_confirmed))
+        .route("/oauth2/apps", post(client_apps))
 }
 
 async fn discovery(State(st): State<AppState>) -> Json<Value> {
@@ -50,6 +52,9 @@ async fn discovery(State(st): State<AppState>) -> Json<Value> {
         "code_challenge_methods_supported": ["S256"],
         "claims_supported": ["sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "amr", "name", "preferred_username", "email", "email_verified", "groups"],
         "authorization_response_iss_parameter_supported": true,
+        // not standard, hence the prefix (OIDC Discovery allows other members)
+        "kutup_apps_endpoint": format!("{b}/oauth2/apps"),
+        "kutup_apps_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
     }))
 }
 
@@ -229,7 +234,7 @@ pub fn ct_eq(a: &str, b: &str) -> bool {
 }
 
 /// Client authentication: Basic, form secret, or none for public clients.
-fn authenticate_client<'a>(st: &'a AppState, headers: &HeaderMap, f: &TokenForm) -> Option<&'a Client> {
+fn authenticate_client<'a>(st: &'a AppState, headers: &HeaderMap, form_id: Option<&str>, form_secret: Option<&str>) -> Option<&'a Client> {
     let basic = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -239,7 +244,7 @@ fn authenticate_client<'a>(st: &'a AppState, headers: &HeaderMap, f: &TokenForm)
         .and_then(|s| s.split_once(':').map(|(u, p)| (url_decode(u), url_decode(p))));
     let (id, secret) = match basic {
         Some((u, p)) => (u, Some(p)),
-        None => (f.client_id.clone()?, f.client_secret.clone()),
+        None => (form_id?.to_string(), form_secret.map(str::to_string)),
     };
     let client = st.cfg.client(&id)?;
     match (&client.secret_sha256, secret) {
@@ -251,6 +256,33 @@ fn authenticate_client<'a>(st: &'a AppState, headers: &HeaderMap, f: &TokenForm)
 
 fn url_decode(s: &str) -> String {
     percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned()
+}
+
+#[derive(Deserialize)]
+struct AppsForm {
+    sub: Option<String>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+}
+
+/// Which apps may the account `sub` open? For a client's app switcher; shaped like token
+/// introspection (RFC 7662): a form POST with client authentication, so neither the secret nor
+/// the subject is in a URL. A client learns only about accounts that have signed in to it and
+/// may still use it; for every other subject the list is empty, whether it exists or not.
+async fn client_apps(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<AppsForm>) -> Result<Response, ApiError> {
+    let client = authenticate_client(&st, &headers, f.client_id.as_deref(), f.client_secret.as_deref());
+    // a public client has nothing to prove who is asking
+    let Some(client) = client.filter(|c| c.secret_sha256.is_some()) else {
+        return Ok(token_error(StatusCode::UNAUTHORIZED, "invalid_client", "client authentication failed"));
+    };
+    let Some(subject) = f.sub.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok(token_error(StatusCode::BAD_REQUEST, "invalid_request", "sub missing"));
+    };
+    let list = match db::app_account(&st.pool, &client.id, subject).await? {
+        Some(user) if config::allowed(&client.allowed_groups, &user.groups(), user.is_admin) => apps::for_user(&st.cfg, &user),
+        _ => Vec::new(),
+    };
+    Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(json!({ "apps": list }))).into_response())
 }
 
 pub fn claims(user: &User, scope: &str) -> serde_json::Map<String, Value> {
@@ -276,7 +308,7 @@ pub fn claims(user: &User, scope: &str) -> serde_json::Map<String, Value> {
 }
 
 async fn token(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<TokenForm>) -> Result<Response, ApiError> {
-    let Some(client) = authenticate_client(&st, &headers, &f) else {
+    let Some(client) = authenticate_client(&st, &headers, f.client_id.as_deref(), f.client_secret.as_deref()) else {
         return Ok(token_error(StatusCode::UNAUTHORIZED, "invalid_client", "client authentication failed"));
     };
     if f.grant_type.as_deref() != Some("authorization_code") {
@@ -330,6 +362,7 @@ async fn token(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<Tok
         expires_at: now + TOKEN_TTL,
     };
     db::put_access_token(&st.pool, &token).await?;
+    db::record_app_sign_in(&st.pool, &client.id, user.id, now).await?;
     let mut id = claims(&user, &c.scope);
     id.insert("iss".into(), json!(st.cfg.public_url));
     id.insert("aud".into(), json!(client.id));

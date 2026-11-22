@@ -247,6 +247,35 @@ What clients get:
   session ends at once; without one the user is asked to confirm. Send the hint if you want
   sign-out from your app to be silent.
 
+### App switcher
+
+The Kutup Home apps show a menu, next to the account menu, of every app the signed-in person may
+open. This service is the one source of that list: the `[[client]]`s that have a `url`, the
+`[[gate]]`s with `launcher = true` (both filtered by `allowed_groups`), and this service itself.
+A change of the config (after a restart) or of a person's groups shows in the apps within a
+minute, on the next page load.
+
+An app's server asks for the list (the browser never does):
+
+```
+POST <kutup_apps_endpoint from the discovery document>
+Authorization: Basic <client id and secret, as at the token endpoint>
+Content-Type: application/x-www-form-urlencoded
+
+sub=<subject>
+
+200 {"apps": [{"id": "books", "name": "Books", "url": "https://books.example.com/", "kind": "oidc", "icon": "book"}]}
+```
+
+- Client authentication is required (`client_secret_basic` or `client_secret_post`); public
+  clients cannot use the endpoint.
+- A client is answered only for accounts that have signed in to it at least once and may still
+  use it. For any other subject, existing or not, and for disabled accounts the list is empty.
+  An account linked in an app by an administrator therefore gets the menu after its first
+  sign-in to that app through this service.
+- `id` is the client id, `gate:<host>`, or `kutup:account` for this service. `kind` is `oidc`,
+  `gate` or `account`. The answer holds nothing about the person and is `no-store`.
+
 ## Configuration
 
 One TOML file. Unknown keys are an error. Only `public_url` is required.
@@ -275,7 +304,8 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 |---|---|---|
 | `id` | required | Client id: letters, digits, `-`, `_`, `.`. |
 | `name` | required | Shown in the launcher and the admin pages. |
-| `url` | none | The app's address; with it the app appears in the launcher. |
+| `url` | none | The app's address (absolute http(s) URL); with it the app appears in the launcher and in the app switcher. |
+| `icon` | first letter of the name | Glyph in the app switcher: `account`, `book`, `chat`, `code`, `cpu`, `download`, `film`, `files`, `globe`, `home`, `music`, `photos`, `search`, `server`, `subtitles`, `tv`. |
 | `redirect_uris` | required | Exact redirect URIs (absolute http(s) URLs without a fragment). |
 | `post_logout_redirect_uris` | `[]` | Where sign-out may return to. |
 | `secret_sha256` | none | SHA-256 (hex) of the client secret. Either this … |
@@ -289,7 +319,8 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 | `host` | required | The gated host name, without scheme, port or path. |
 | `name` | required | Shown in the launcher and on the "no access" page. |
 | `allowed_groups` | `[]` | As above. |
-| `launcher` | `true` | Show the host in the app launcher. |
+| `launcher` | `true` | Show the host in the launcher and in the app switcher. |
+| `icon` | first letter of the name | As above. |
 
 `[[group]]` and `[[group.service]]` — the dashboard:
 

@@ -583,6 +583,32 @@ pub async fn access_token(pool: &SqlitePool, token_hash: &str, now: i64) -> sqlx
 
 // --- gate ---
 
+/// The account got tokens for this client: from now on the client may ask about it.
+pub async fn record_app_sign_in(pool: &SqlitePool, client_id: &str, user_id: i64, now: i64) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO app_accounts (client_id, user_id, first_sign_in_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+        .bind(client_id)
+        .bind(user_id)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The enabled account with this subject, if it has ever signed in to this client.
+pub async fn app_account(pool: &SqlitePool, client_id: &str, subject: &str) -> sqlx::Result<Option<User>> {
+    let id: Option<i64> = sqlx::query_scalar(
+        "SELECT u.id FROM users u JOIN app_accounts a ON a.user_id = u.id WHERE u.uuid = ? AND a.client_id = ? AND u.disabled = 0",
+    )
+    .bind(subject)
+    .bind(client_id)
+    .fetch_optional(pool)
+    .await?;
+    match id {
+        Some(id) => user_by_id(pool, id).await,
+        None => Ok(None),
+    }
+}
+
 pub async fn put_gate_code(pool: &SqlitePool, code_hash: &str, host: &str, session_id: i64, state_hash: &str, expires_at: i64) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO gate_codes (code_hash, host, session_id, state_hash, expires_at) VALUES (?, ?, ?, ?, ?)")
         .bind(code_hash)

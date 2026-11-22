@@ -60,8 +60,10 @@ pub struct Config {
 pub struct Client {
     pub id: String,
     pub name: String,
-    /// Shown in the app launcher (optional).
+    /// The app's address; with one, the app is listed in the launcher and the app switcher.
     pub url: Option<String>,
+    /// Its glyph there (default: the name's first letter).
+    pub icon: Option<crate::apps::Icon>,
     pub redirect_uris: Vec<String>,
     #[serde(default)]
     pub post_logout_redirect_uris: Vec<String>,
@@ -83,9 +85,11 @@ pub struct Gate {
     pub name: String,
     #[serde(default)]
     pub allowed_groups: Vec<String>,
-    /// Show in the app launcher (default true).
+    /// Show in the launcher and the app switcher (default true).
     #[serde(default = "yes")]
     pub launcher: bool,
+    /// Its glyph there (default: the name's first letter).
+    pub icon: Option<crate::apps::Icon>,
 }
 
 /// An address or a CIDR network ("192.0.2.10", "192.0.2.0/24", "2001:db8::/32").
@@ -205,6 +209,12 @@ impl Config {
                     bail!("client {:?}: {u:?} is not an absolute http(s) URL without a fragment", c.id);
                 }
             }
+            if let Some(u) = &c.url {
+                // it becomes a link in every app's menu
+                if !url::Url::parse(u).is_ok_and(|p| matches!(p.scheme(), "https" | "http")) {
+                    bail!("client {:?}: url {u:?} is not an absolute http(s) URL", c.id);
+                }
+            }
             match (&c.secret_sha256, c.public) {
                 (Some(h), false) if h.len() == 64 && h.chars().all(|ch| ch.is_ascii_hexdigit()) => {}
                 (None, true) => {}
@@ -289,6 +299,10 @@ mod tests {
     #[test]
     fn validation() {
         let c = test_config();
+        let app = |line: &str| parse(&format!("public_url = \"https://a.example.com\"\n[[client]]\nid = \"x\"\nname = \"X\"\npublic = true\nredirect_uris = [\"https://x.example.com/cb\"]\n{line}\n"));
+        assert!(app("url = \"https://x.example.com/\"\nicon = \"book\"").is_ok());
+        assert!(app("url = \"javascript:alert(1)\"").is_err(), "it becomes a link");
+        assert!(app("icon = \"bok\"").is_err(), "a misspelled icon");
         assert_eq!(c.rp_id(), "accounts.example.com");
         assert!(c.client("books").is_some() && c.gate("MEDIA.example.com").is_some());
         assert!(parse(r#"public_url = "https://a.example.com/""#).is_err());

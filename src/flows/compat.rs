@@ -73,8 +73,8 @@ async fn old_database_opens_migrates_and_reads_back() {
     let recorded: Vec<(i64, Vec<u8>)> = e["migrations"].as_array().unwrap().iter().map(|m| (m[0].as_i64().unwrap(), unhex(&m[1]))).collect();
     let embedded: Vec<(i64, Vec<u8>)> = sqlx::migrate!().iter().map(|m| (m.version, m.checksum.to_vec())).collect();
     assert!(applied.iter().all(|m| m.2));
-    assert_eq!(applied.into_iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), recorded, "nothing was applied again or changed");
-    assert_eq!(embedded, recorded, "this build computes the checksums the old one recorded");
+    assert_eq!(embedded[..recorded.len()], recorded[..], "this build computes the checksums the old one recorded");
+    assert_eq!(applied.into_iter().map(|m| (m.0, m.1)).collect::<Vec<_>>(), embedded, "the later migrations were added, nothing else changed");
 
     let (eu, es, ep) = (&e["user"], &e["session"], &e["passkey"]);
     let u = db::user_by_name(&pool, "ALICE").await.unwrap().unwrap();
