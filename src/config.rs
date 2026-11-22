@@ -120,6 +120,10 @@ impl TryFrom<String> for Net {
 }
 
 impl Net {
+    pub fn is_loopback(&self) -> bool {
+        self.addr.is_loopback()
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.addr, ip.to_canonical()) {
             (IpAddr::V4(n), IpAddr::V4(i)) => {

@@ -193,6 +193,9 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     info!(listen = %cfg.listen, issuer = %cfg.public_url, clients = cfg.clients.len(), gates = cfg.gates.len(), "kutup-home-accounts running");
     if !cfg.listen.ip().is_loopback() {
         warn!(listen = %cfg.listen, "listening beyond this machine: only the reverse proxy should be able to reach this port");
+        if cfg.trusted_proxies.iter().all(config::Net::is_loopback) {
+            warn!("trusted_proxies lists no other machine: a reverse proxy elsewhere is not believed (client addresses, X-Forwarded-Host/-Uri); add its address");
+        }
     }
     // the peer address decides whether X-Forwarded-* headers are believed (`trusted_proxies`)
     let app = api::router(st).into_make_service_with_connect_info::<std::net::SocketAddr>();
