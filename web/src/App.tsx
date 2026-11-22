@@ -87,7 +87,14 @@ function Shell({ onSignedOut }: { onSignedOut: () => void }) {
           ) : null}
         </>
       }
-      sidebarFooter={<p className="px-1 text-xs text-chrome-muted">kutup-home-accounts {me.version}</p>}
+      sidebarFooter={
+        <p className="px-1 text-xs text-chrome-muted">
+          kutup-home-accounts {me.version} ·{' '}
+          <a className="underline" href="/THIRD-PARTY-LICENSES.txt" target="_blank" rel="noreferrer">
+            {t('shell.licenses')}
+          </a>
+        </p>
+      }
       headerEnd={<UserMenu name={me.display_name || me.username} address={me.username} settingsHref="/security" onSignOut={signOut} />}
     >
       <Routes>

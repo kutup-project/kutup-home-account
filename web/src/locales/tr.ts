@@ -29,6 +29,7 @@ export const tr: Messages = {
     navigationDescription: 'Uygulamanın bölümleri',
     openNavigation: 'Gezinmeyi aç',
     signOut: 'Çıkış yap',
+    licenses: 'Lisanslar',
   },
   theme: { light: 'Açık tema', dark: 'Koyu tema', system: 'Sistem temasını kullan' },
   nav: { home: 'Ana sayfa', security: 'Güvenlik', activity: 'Etkinlik', users: 'Kullanıcılar', apps: 'Bağlı uygulamalar', log: 'Güvenlik kaydı' },

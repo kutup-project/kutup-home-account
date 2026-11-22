@@ -29,6 +29,7 @@ export const en = {
     navigationDescription: 'Sections of this app',
     openNavigation: 'Open navigation',
     signOut: 'Sign out',
+    licenses: 'Licenses',
   },
   theme: { light: 'Light theme', dark: 'Dark theme', system: 'Match system theme' },
   nav: { home: 'Home', security: 'Security', activity: 'Activity', users: 'Users', apps: 'Connected apps', log: 'Security log' },

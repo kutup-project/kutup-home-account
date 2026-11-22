@@ -11,6 +11,7 @@
 //!   kutup-home-accounts reset-password USERNAME [CONFIG]        new passphrase, signed out everywhere
 //!   kutup-home-accounts reset-2fa USERNAME [CONFIG]             remove TOTP and recovery codes
 //!   kutup-home-accounts client-secret                           print a new client secret and its secret_sha256
+//!   kutup-home-accounts licenses                                print the third-party licence notices
 
 mod api;
 mod auth;
@@ -46,7 +47,11 @@ const USAGE: &str = "usage: kutup-home-accounts [CONFIG]
        kutup-home-accounts create-user USERNAME [--admin] [CONFIG]
        kutup-home-accounts reset-password USERNAME [CONFIG]
        kutup-home-accounts reset-2fa USERNAME [CONFIG]
-       kutup-home-accounts client-secret";
+       kutup-home-accounts client-secret
+       kutup-home-accounts licenses";
+
+/// Licences of the software built into this binary and the web UI (scripts/third-party-licenses.sh).
+const THIRD_PARTY_LICENSES: &str = include_str!("../THIRD-PARTY-LICENSES.txt");
 
 fn config_path(arg: Option<String>) -> PathBuf {
     arg.map(PathBuf::from)
@@ -60,6 +65,12 @@ fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
             println!("{USAGE}");
+            Ok(())
+        }
+        Some("licenses") => {
+            use std::io::Write as _;
+            // a closed pipe (`… | head`) is not an error
+            let _ = std::io::stdout().write_all(THIRD_PARTY_LICENSES.as_bytes());
             Ok(())
         }
         Some("client-secret") => {
@@ -196,5 +207,18 @@ async fn shutdown() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The notice shipped with the web UI is the one built into the binary, and it covers both.
+    #[test]
+    fn third_party_notices_ship_with_binary_and_web_ui() {
+        let web = include_str!("../web/public/THIRD-PARTY-LICENSES.txt");
+        assert!(super::THIRD_PARTY_LICENSES == web, "run scripts/third-party-licenses.sh");
+        for needle in ["PART 1 — SERVER BINARY", "PART 2 — WEB UI", "SIL OPEN FONT LICENSE", "  axum ", "  react "] {
+            assert!(web.contains(needle), "{needle}");
+        }
     }
 }
