@@ -24,9 +24,19 @@ sits behind a reverse proxy. Home edition: no E2EE.
 - **TOTP** (RFC 6238, SHA-1, 6 digits, 30 s) as the second factor after a password; secret encrypted
   at rest (XChaCha20-Poly1305 with `keys_dir/secret.key`), last used step stored (no replay).
   10 recovery codes, stored as HMAC-SHA256.
-- **Lockout** (in memory): 5 failures per (username, IP) in 15 min; 20 per account from clients
-  without the account's *known-client* cookie (set after a successful sign-in). Unknown usernames
-  cost the same Argon2 time.
+- **Lockout** (in memory, bounded): 5 failures per (username, address) in 15 min; 30 per address
+  whatever the usernames; 20 per account from clients without the account's *known-client* cookie
+  (set after a successful sign-in). An attempt is counted before the passphrase is checked and
+  taken back if it was right, so parallel requests cannot pass a limit. IPv6 addresses count by
+  their /64. Unknown usernames cost the same Argon2 time; names no account can have cost nothing.
+- **Second step**: one pending second step per user (a new passphrase sign-in replaces it), 5
+  tries per token, and — per account, from any address — 5 wrong codes in 15 min and 20 per day.
+  Browsers with the known-client cookie are counted apart from all others.
+- **Hashing** is rationed: at most `max_parallel_hashes` Argon2 runs (64 MiB each) at a time.
+- **Recent authentication**: adding a passkey or setting a first passphrase needs a sign-in in
+  the last 10 minutes or the current passphrase.
+- **Client address**: `X-Forwarded-*` headers count only from `trusted_proxies`; from other peers
+  they are removed before any handler runs.
 
 ## Sessions
 
@@ -45,8 +55,17 @@ sits behind a reverse proxy. Home edition: no E2EE.
   `secret_sha256` (confidential) or `public = true` (PKCE S256 required), allowed groups.
 - Codes: single use, 60 s, stored hashed, bound to client + redirect URI + PKCE + session.
 - ID tokens ES256 (key in `keys_dir/oidc-es256.key`, `kid` = key thumbprint), 1 h.
-  Claims: `sub` (user UUID), `preferred_username`, `name`, `email`, `groups`, `amr`, `auth_time`, `nonce`.
-- No consent screen (home: the admin registered every client); `prompt=none` supported.
+  Claims: `sub` (user UUID), `preferred_username`, `name`, `email`, `email_verified`, `groups`,
+  `amr`, `auth_time`, `nonce`.
+- `email_verified` is true only for an address an admin set (`users.email_verified`); a user may
+  type any address into their own profile, and that is passed on as unverified. One address per
+  account, compared without regard to case.
+- No consent screen (home: the admin registered every client). `prompt=none`, `prompt=login` and
+  `max_age` are honoured: a required new sign-in goes through `/login?reauth=1`, and the session
+  must be newer than the request.
+- A used code is remembered for an hour; a second use revokes the access token the first gave.
+- Logout ends the session at once only with an `id_token_hint` issued to the signed-in user;
+  otherwise a confirmation page posts back (Origin-checked), so a link cannot sign anyone out.
 - Client side (recommended): each app keeps its client secret in a file readable only by its
   service user (for example `/etc/<app>/oidc-secret`, loaded with systemd `LoadCredential`) and
   may link existing local users by `preferred_username` on first sign-in. The `groups` claim
@@ -56,13 +75,19 @@ sits behind a reverse proxy. Home edition: no E2EE.
 
 ```
 gated.example.com ── Caddy forward_auth → accounts /gate/check  (cookie __Host-kutup_gate)
-   no/invalid → 302 accounts/gate/start?rd=<url> → (sign in) → one-time code (60 s)
+   no/invalid → state cookie on the gated host (__Host-kutup_gate_state)
+              + 302 accounts/gate/start?rd=<url>&state=<SHA-256 of the cookie>
+   → (sign in) → one-time code (60 s), stored with the state
    → https://gated.example.com/.kutup-gate/callback?code=…  (Caddy routes this path to accounts)
-   → host-only cookie for that host → back to rd
+   → only if the browser holds the matching state cookie: host-only cookie for that host → back to rd
 ```
 
-- Gates in the config (`[[gate]]`): host, name, allowed groups. Success adds `Remote-User`,
-  `Remote-Name`, `Remote-Email`, `Remote-Groups` headers.
+- Gates in the config (`[[gate]]`): host, name, allowed groups. Success always carries
+  `Remote-User`, `Remote-Name`, `Remote-Name-Encoded` (percent-encoded UTF-8), `Remote-Email`
+  (admin-confirmed addresses only) and `Remote-Groups` — empty when there is no value, printable
+  ASCII throughout (README, "Identity headers").
+- The code is tied to the browser that started the flow, so a callback link sent to someone else
+  does not sign them in as the sender. `rd` must be a plain local path.
 - No parent-domain cookie: every gated host gets its own host-only cookie, minted through a
   one-time code — the account cookie never reaches other hosts.
 
@@ -80,7 +105,9 @@ see everyone's.
 | `secret.key` | TOTP secrets, recovery-code HMAC, known-client cookie | TOTP must be set up again |
 | `oidc-es256.key` | ID token signatures | new key; apps fetch the new JWKS |
 
-Kept out of the database and its copies; back them up separately (password manager).
+Created once by `kutup-home-accounts init` (mode 0600); the server never creates one, so a lost
+pepper cannot be replaced unnoticed. Kept out of the database and its copies; back them up
+separately (password manager).
 
 ## Later
 

@@ -10,7 +10,10 @@ Environment=RUST_LOG=kutup_home_accounts=info,tower_http=warn
 Restart=on-failure
 RestartSec=5
 
-# database in /var/lib/kutup-home-accounts; keys in /etc/kutup-home-accounts/keys (readable by this user only)
+# Database in /var/lib/kutup-home-accounts; configuration and keys in /etc/kutup-home-accounts,
+# which the service can only read. The key files are created once, before the first start, with
+#   sudo -u kutup-home-accounts kutup-home-accounts init
+# (see "Install" in the README).
 User=kutup-home-accounts
 Group=kutup-home-accounts
 UMask=0077

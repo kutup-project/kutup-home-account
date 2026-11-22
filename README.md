@@ -1,61 +1,404 @@
 # kutup-home-accounts
 
-Part of **Kutup Home**: self-hosted apps for the home that do not need Kutup's end-to-end encryption — one static binary + web UI each, one sign-in through kutup-home-accounts.
+A self-hosted single sign-on service for a home network: people sign in once — with a passkey, or
+a passphrase and an optional authenticator code — and the apps behind it trust that sign-in, either
+as OpenID Connect clients or through a reverse proxy's forward-auth check. It is one static binary
+(Rust, SQLite) plus a static web UI. It is part of **Kutup Home**, a set of self-hosted apps by the
+author of [Kutup](https://github.com/kutupbt/kutup); each app can be used on its own, and this one
+is the optional single sign-on for the others.
 
-One sign-in for the **kutup-home** apps — the home edition of Kutup's account app: no end-to-end
-encryption, one static binary + static web UI, SQLite.
+**Status:** early (version 0.1.0). It runs the author's home setup and has had one internal
+security review; it has not been audited by a third party. Configuration and HTTP interfaces may
+still change between versions.
 
-- **Sign in** with a passphrase (Argon2id keyed with a server-side *pepper*), plus optional
-  **TOTP** with recovery codes — or with a **passkey** (Face ID, Touch ID, fingerprint, security
-  key): discoverable, user verification required, no username and no second step needed.
-- **OpenID Connect provider** (authorization code + PKCE, ES256 ID tokens, userinfo, RP-initiated
-  logout) for the kutup-home apps and any other OIDC client.
-- **Forward-auth gate** for a reverse proxy (Caddy `forward_auth`): put "sign in first" in front of apps without their own login.
-  Each gated host gets its own host-only cookie through a one-time code; signing out of the
-  account ends them all.
-- **Home dashboard**: service cards in groups with HTTP/TCP
-  status checks, 24 h uptime and hourly bars, filtered by the viewer's groups.
-- Security settings (passkeys, two-step, signed-in devices), security log, users and groups. EN/TR.
+## What it does
 
-Design: [docs/design.md](docs/design.md).
+- **Sign in** with a passphrase (Argon2id keyed with a server-side *pepper*) plus optional **TOTP**
+  with recovery codes — or with a **passkey** (Face ID, Touch ID, fingerprint, security key):
+  discoverable, user verification required, no username and no second step.
+- **OpenID Connect provider**: authorization code flow with PKCE, ES256 ID tokens, userinfo,
+  RP-initiated logout. Clients are listed in the config file.
+- **Forward-auth gate** for a reverse proxy (Caddy `forward_auth`): "sign in first" in front of
+  apps that have no login of their own. Every gated host gets its own host-only cookie through a
+  one-time code; signing out of the account ends them all.
+- **Home dashboard**: service cards in groups with HTTP/TCP status checks, 24 h uptime and hourly
+  bars, filtered by the viewer's groups.
+- **Account pages**: passkeys, two-step sign-in, signed-in devices, a security log; for admins,
+  users and groups. English and Turkish.
 
-## Keys
+Design notes: [docs/design.md](docs/design.md). Reporting a vulnerability: [SECURITY.md](SECURITY.md).
 
-`keys_dir` holds `pepper.key`, `secret.key` and `oidc-es256.key` (32 random bytes each). Keep them
-**out of the database backups** and back them up separately (e.g. in a password manager). Without
-`pepper.key` no passphrase works (passkeys still do); without `secret.key` two-step sign-in must
-be set up again.
+## Requirements
+
+| | |
+|---|---|
+| To run | Linux (x86-64 or ARM64), a reverse proxy that terminates HTTPS (Caddy is the supported one), a host name for the account pages |
+| To build the binary | Rust **1.88** or newer (`rust-version` in `Cargo.toml`) and a C compiler (SQLite is compiled in) |
+| To build the web UI | Node.js **22.12** or newer (or 20.19+) and pnpm **10** or newer |
+
+No database server is needed: the data is one SQLite file.
 
 ## Build
 
 ```sh
-pnpm -C web install && pnpm -C web build
+# web UI → web/dist/
+pnpm -C web install --frozen-lockfile
+pnpm -C web build
+
+# tests, then the binary → target/release/kutup-home-accounts
 cargo test
-docker run --rm -u $(id -u):$(id -g) -e CARGO_HOME=/cargo -v $HOME/.cargo/registry:/cargo/registry \
-  -v $PWD:/src -w /src rust:1-alpine sh -c "cargo build --release --target-dir target-musl"
+cargo build --release
 ```
 
-## Caddy
+For a binary without shared-library dependencies (runs on any Linux of the same architecture),
+build against musl, for example in the official Alpine image:
+
+```sh
+docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -v "$PWD":/src -w /src rust:1-alpine \
+  sh -c "cargo build --release --target-dir target-musl"
+# → target-musl/release/kutup-home-accounts
+```
+
+## Install
+
+The steps below install to `/usr/local`, keep the configuration and keys in
+`/etc/kutup-home-accounts` and the database in `/var/lib/kutup-home-accounts`, and run the service
+as its own user. Run them as root.
+
+```sh
+useradd --system --home-dir /var/lib/kutup-home-accounts --shell /usr/sbin/nologin kutup-home-accounts
+
+install -m 0755 target/release/kutup-home-accounts /usr/local/bin/
+install -d /usr/local/share/kutup-home-accounts
+cp -r web/dist /usr/local/share/kutup-home-accounts/web
+
+# configuration: readable by the service, writable by root only
+install -d -m 0750 -o root -g kutup-home-accounts /etc/kutup-home-accounts
+install -m 0640 -o root -g kutup-home-accounts config.example.toml /etc/kutup-home-accounts/config.toml
+# keys and database: the service user only
+install -d -m 0700 -o kutup-home-accounts -g kutup-home-accounts \
+  /etc/kutup-home-accounts/keys /var/lib/kutup-home-accounts
+```
+
+Edit `/etc/kutup-home-accounts/config.toml` (at least `public_url`), then create the key files and
+the database, and the first administrator:
+
+```sh
+sudo -u kutup-home-accounts kutup-home-accounts init
+sudo -u kutup-home-accounts kutup-home-accounts create-user alice --admin
+```
+
+`init` writes the three key files (see [Keys](#keys)) into `keys_dir` with mode 0600 and creates
+the database. It never replaces a key that exists, so it is safe to run again. The server itself
+does not create keys: started without them it stops with a message that names the missing file.
+(The systemd unit makes `/etc/kutup-home-accounts` read-only for the service, which is why the keys
+are made in this separate step.)
+
+Then the service:
+
+```sh
+install -m 0644 deploy/kutup-home-accounts.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now kutup-home-accounts
+```
+
+Always run the command-line tool as the service user (`sudo -u kutup-home-accounts …`): run as
+root it would leave database files the service cannot write.
+
+## Command line
+
+```
+kutup-home-accounts [CONFIG]                               run the server
+kutup-home-accounts init [CONFIG]                          create missing key files and the database
+kutup-home-accounts create-user USERNAME [--admin] [CONFIG]  create a user (asks for the passphrase)
+kutup-home-accounts reset-password USERNAME [CONFIG]       new passphrase; signs the user out everywhere
+kutup-home-accounts reset-2fa USERNAME [CONFIG]            remove the authenticator and recovery codes
+kutup-home-accounts client-secret                          print a new client secret and its SHA-256
+kutup-home-accounts licenses                               print the third-party licence notices
+kutup-home-accounts --help
+```
+
+`CONFIG` defaults to the environment variable `KUTUP_HOME_ACCOUNTS_CONFIG`, then to
+`/etc/kutup-home-accounts/config.toml`. Usernames are 1–32 characters: ASCII letters, digits, `.`,
+`_`, `-`. Passphrases need at least 12 characters. Everything else (more users, groups, passkeys)
+is done in the web UI.
+
+## Reverse proxy
+
+The service speaks plain HTTP and must be reachable **only by the reverse proxy**: it listens on
+`127.0.0.1:8098` by default. If the proxy runs on another machine, set `listen` to an address on a
+private network, restrict the port to the proxy with a firewall, and list the proxy in
+`trusted_proxies`. Only peers in `trusted_proxies` are believed when they send `X-Forwarded-For`,
+`X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Uri` or `X-Forwarded-Method`; from any other
+peer these headers are dropped. Whoever can reach the port *and* is trusted can name any client
+address and any gated host, so keep that list as short as it can be.
+
+Passkeys need **HTTPS** and a **stable `webauthn_rp_id`** (by default the host of `public_url`):
+browsers only offer passkeys on secure origins, and a passkey is bound to the id it was created
+for — change the host name and every passkey stops working.
+
+Caddy is the supported proxy for the gate. With Caddy on the same machine:
 
 ```caddy
-@accounts host accounts.example.com
-handle @accounts {
-	reverse_proxy 10.0.0.24:8098
+accounts.example.com {
+	reverse_proxy 127.0.0.1:8098
 }
 
-# a gated app
-@media host media.example.com
-handle @media {
+# an app without its own login, behind "sign in first"
+media.example.com {
+	# the gate's callback is answered by kutup-home-accounts
 	handle /.kutup-gate/* {
-		reverse_proxy 10.0.0.24:8098
+		reverse_proxy 127.0.0.1:8098
 	}
-	forward_auth 10.0.0.24:8098 {
-		uri /gate/check
-		copy_headers Remote-User Remote-Name Remote-Email Remote-Groups
+	handle {
+		forward_auth 127.0.0.1:8098 {
+			uri /gate/check
+			copy_headers Remote-User Remote-Name Remote-Name-Encoded Remote-Email Remote-Groups
+		}
+		reverse_proxy 192.0.2.30:8080
 	}
-	reverse_proxy 10.0.0.30:8080
 }
 ```
+
+and in the config file:
+
+```toml
+[[gate]]
+host = "media.example.com"
+name = "Media"
+allowed_groups = ["media"]   # empty: every user; admins always pass
+```
+
+### Identity headers
+
+For a request it lets through, `/gate/check` always answers with all five headers below; one with
+nothing to say is sent empty. All values are printable ASCII.
+
+List **all five** in `copy_headers`, even if the app reads only one: Caddy (checked with 2.11)
+removes every listed header from the client's request before it copies ours, and copies only
+non-empty values — so a client cannot pass its own `Remote-User` through, and the app sees no
+header where the table says "empty". A header that is not listed is not cleaned.
+
+| header | value |
+|---|---|
+| `Remote-User` | the username |
+| `Remote-Name` | the display name if it is printable ASCII, otherwise the username |
+| `Remote-Name-Encoded` | the display name as UTF-8, percent-encoded (RFC 3986: everything except `A–Z a–z 0–9 - . _ ~`), e.g. `%C3%87a%C4%9Fr%C4%B1` for "Çağrı" |
+| `Remote-Email` | the email address, only if an administrator set it (see below); otherwise empty |
+| `Remote-Groups` | the user's groups, comma-separated; administrators also get `admins` |
+
+The app behind the gate must itself be reachable only through the proxy, or these headers mean
+nothing.
+
+## Connecting an app with OpenID Connect
+
+1. Make a client secret:
+
+   ```sh
+   kutup-home-accounts client-secret
+   ```
+
+   It prints the secret (for the app) and its SHA-256 (for this service, which never stores the
+   secret itself).
+
+2. Register the app in `/etc/kutup-home-accounts/config.toml` and restart the service:
+
+   ```toml
+   [[client]]
+   id = "books"
+   name = "Books"
+   url = "https://books.example.com/"                 # optional: shows the app in the launcher
+   redirect_uris = ["https://books.example.com/auth/kutup/callback"]
+   post_logout_redirect_uris = ["https://books.example.com/"]
+   secret_sha256 = "<the secret_sha256 line from step 1>"
+   allowed_groups = []                                # empty: every user; admins always pass
+   ```
+
+   Redirect URIs are compared exactly. The Kutup Home apps use
+   `<the app's public URL>/auth/kutup/callback`.
+
+3. Point the app at this service. A Kutup Home app takes an `[oidc]` section in its own config
+   file, with the secret in a file only the app's user can read:
+
+   ```toml
+   [oidc]
+   issuer = "https://accounts.example.com"            # this service's public_url
+   client_id = "books"
+   client_secret_file = "/etc/kutup-home-books/oidc-secret"
+   ```
+
+   See that app's README for its other `[oidc]` options. Any other OIDC client works the same way
+   from the discovery document at `<public_url>/.well-known/openid-configuration`.
+
+What clients get:
+
+- Scopes: `openid`, `profile` (`name`, `preferred_username`, `groups`), `email`, `groups`.
+- `sub` is a random, stable user id (a UUID), never the username.
+- `email_verified` is `true` only when an administrator set the address. A user can type any
+  address into their own profile; that one is passed on with `email_verified: false`, and never in
+  `Remote-Email`. An administrator confirms an address by saving the user in the admin page. One
+  address belongs to at most one account (compared without regard to case).
+- Confidential clients authenticate with `client_secret_basic` or `client_secret_post`. A client
+  with `public = true` has no secret and must use PKCE (S256).
+- `prompt=none`, `prompt=login` and `max_age` are honoured; there is no consent screen.
+- Access tokens last one hour; there are no refresh tokens. A second use of an authorization code
+  revokes the access token the first use gave.
+- Sign-out (`end_session_endpoint`): with an `id_token_hint` issued to the signed-in user the
+  session ends at once; without one the user is asked to confirm. Send the hint if you want
+  sign-out from your app to be silent.
+
+## Configuration
+
+One TOML file. Unknown keys are an error. Only `public_url` is required.
+[config.example.toml](config.example.toml) has every setting with a comment.
+
+| key | default | meaning |
+|---|---|---|
+| `public_url` | — (required) | The origin of the account pages, e.g. `https://accounts.example.com` (no path, no trailing slash). Also the OIDC issuer. |
+| `listen` | `127.0.0.1:8098` | Address and port to listen on. |
+| `trusted_proxies` | `["127.0.0.1", "::1"]` | Addresses or CIDR networks of the reverse proxies whose `X-Forwarded-*` headers are believed. |
+| `data_dir` | `/var/lib/kutup-home-accounts` | Holds the database, `kutup-home-accounts.db`. |
+| `keys_dir` | `/etc/kutup-home-accounts/keys` | Holds the three key files. |
+| `static_dir` | none | The built web UI (`web/dist`). Without it only the API, OIDC and gate endpoints are served. |
+| `webauthn_rp_id` | host of `public_url` | Relying-party id for passkeys. Must not change once passkeys exist. |
+| `cookie_secure` | `true` | Secure, `__Host-` prefixed cookies. `false` only for tests over plain HTTP. |
+| `session_days` | `30` | A session ends this many days after it was last used. |
+| `name` | `"Kutup Home"` | Shown on the sign-in page and in authenticator apps. |
+| `max_parallel_hashes` | `4` | Passphrase hashes computed at the same time (64 MiB of memory each). Further requests wait up to 10 s, then get HTTP 503. |
+| `check_interval_secs` | `60` | Dashboard: seconds between status checks (at least 10). |
+| `check_timeout_secs` | `5` | Dashboard: timeout of one check (less than the interval). |
+| `check_retention_days` | `30` | Dashboard: days of check history kept. |
+
+`[[client]]` — an OIDC client:
+
+| key | default | meaning |
+|---|---|---|
+| `id` | required | Client id: letters, digits, `-`, `_`, `.`. |
+| `name` | required | Shown in the launcher and the admin pages. |
+| `url` | none | The app's address; with it the app appears in the launcher. |
+| `redirect_uris` | required | Exact redirect URIs (absolute http(s) URLs without a fragment). |
+| `post_logout_redirect_uris` | `[]` | Where sign-out may return to. |
+| `secret_sha256` | none | SHA-256 (hex) of the client secret. Either this … |
+| `public` | `false` | … or `true` for a client without a secret (PKCE required). |
+| `allowed_groups` | `[]` | Groups that may use the app. Empty: every user. Admins always pass. |
+
+`[[gate]]` — a host behind forward auth:
+
+| key | default | meaning |
+|---|---|---|
+| `host` | required | The gated host name, without scheme, port or path. |
+| `name` | required | Shown in the launcher and on the "no access" page. |
+| `allowed_groups` | `[]` | As above. |
+| `launcher` | `true` | Show the host in the app launcher. |
+
+`[[group]]` and `[[group.service]]` — the dashboard:
+
+| key | default | meaning |
+|---|---|---|
+| `group.name` | required | Heading of the group. |
+| `group.allowed_groups` | `[]` | Who sees the group. Empty: everyone. Admins see everything. |
+| `service.name` | required | Card title; must be unique. |
+| `service.url` | none | Link opened by the card; also what is checked unless `check` says otherwise. |
+| `service.desc` | none | Second line of the card. |
+| `service.check` | GET `url` | `"none"`, `"tcp:host:port"`, or another http(s) URL. An HTTP status below 500 or an open port counts as up. |
+| `service.optional` | `false` | Shown as "off" instead of "down" when it does not answer. |
+| `service.insecure` | `false` | Accept an invalid or self-signed certificate for the check. |
+| `service.allowed_groups` | `[]` | Who sees the card. Empty: whoever sees the group. |
+
+Logging goes to standard output; the level is set with the `RUST_LOG` environment variable
+(default `kutup_home_accounts=info,tower_http=warn`).
+
+### Sign-in limits
+
+Fixed, kept in memory (a restart clears them):
+
+- 5 wrong passphrases per username and address in 15 minutes; 30 failed sign-ins per address
+  whatever the usernames; 20 per account from browsers that have never signed in to it.
+- 5 wrong authenticator or recovery codes per account in 15 minutes and 20 per day, from any
+  address. Browsers that have signed in to the account before are counted separately, so guesses
+  from elsewhere do not lock out the owner's own devices.
+- Adding a passkey or setting a first passphrase needs a sign-in within the last 10 minutes, or the
+  current passphrase.
+
+An IPv6 address is counted by its /64 network.
+
+## Keys
+
+`keys_dir` holds three files of 32 random bytes each, created by `kutup-home-accounts init`,
+owned by the service user, mode 0600 in a 0700 directory:
+
+| file | used for | if it is lost |
+|---|---|---|
+| `pepper.key` | hashing passphrases | no passphrase works any more (passkeys still do); reset the passphrases |
+| `secret.key` | encrypting authenticator secrets, recovery codes, the known-browser cookie | two-step sign-in must be set up again |
+| `oidc-es256.key` | signing ID tokens | apps fetch the new public key; signed-in sessions continue |
+
+Running `init` again creates whichever file is missing and leaves the others alone.
+
+## Health check
+
+`GET /healthz` answers `200` with the body `ok` as soon as the server accepts requests. It needs
+no sign-in and does not query the database.
+
+## Backup and restore
+
+Back up two things, and keep them **apart** — the keys are what makes a stolen database copy
+useless:
+
+1. The database, `data_dir/kutup-home-accounts.db`. It is in WAL mode, so copy it either with
+   SQLite's online backup,
+
+   ```sh
+   sudo -u kutup-home-accounts sqlite3 /var/lib/kutup-home-accounts/kutup-home-accounts.db \
+     ".backup '/var/lib/kutup-home-accounts/backup.db'"
+   ```
+
+   or with the service stopped (then take `kutup-home-accounts.db` together with any `-wal` and
+   `-shm` file next to it).
+2. The three files in `keys_dir`, and `config.toml`. They change only when you change them; a copy
+   in a password manager is enough.
+
+To restore: stop the service, put the database file and the key files back with their owner and
+modes (see [Install](#install)), start the service. A database restored without its `pepper.key`
+has no usable passphrases.
+
+## Upgrading
+
+Replace the binary and the web UI (`static_dir`), then restart the service. Database migrations
+are applied automatically at start (and by any command-line subcommand that opens the database).
+Back up the database first: an older binary refuses a database that a newer one has migrated.
+
+Changes an installation made before the first public release will notice:
+
+- `listen` now defaults to `127.0.0.1:8098` (it was `0.0.0.0:8098`). If the reverse proxy is on
+  another machine, set `listen` and `trusted_proxies`.
+- Key files are no longer created by the server; existing ones are used as they are.
+- Email addresses that existed before the upgrade are reported as unverified until an administrator
+  saves the user once in the admin page; where several accounts had the same address, only the
+  oldest account keeps it.
+- The gate sends `Remote-Name-Encoded` as a new header, `Remote-Name` falls back to the username
+  for names that are not printable ASCII, and `Remote-Email` is empty for unconfirmed addresses.
+  Add the new header to `copy_headers`.
+- Sign-out through `/oauth2/logout` without an `id_token_hint` shows a confirmation page.
+
+## Third-party software
+
+The binary and the web UI contain open-source software by others, including the IBM Plex fonts
+(SIL Open Font License 1.1). Their licences and copyright notices are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). The file is built into the binary
+(`kutup-home-accounts licenses` prints it) and is part of the web UI build
+(`web/dist/THIRD-PARTY-LICENSES.txt`, linked from the sidebar), so both carry it wherever they are
+installed. After changing dependencies, regenerate it with:
+
+```sh
+cargo install --locked --features cli cargo-about   # once
+pnpm -C web install --frozen-lockfile
+scripts/third-party-licenses.sh
+```
+
+The script (`cargo about generate` for the crates, `pnpm licenses list --prod` for the web
+packages) fails if a dependency has a licence that `about.toml` does not list, and a test fails if
+the copy in `web/public/` differs from the one in the repository root.
 
 ## License
 
