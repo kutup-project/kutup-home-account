@@ -1,4 +1,4 @@
-# kutup-home-accounts
+# kutup-home-account
 
 A self-hosted single sign-on service for a home network: people sign in once — with a passkey, or
 a passphrase and an optional authenticator code — and the apps behind it trust that sign-in, either
@@ -45,7 +45,7 @@ No database server is needed: the data is one SQLite file.
 pnpm -C web install --frozen-lockfile
 pnpm -C web build
 
-# tests, then the binary → target/release/kutup-home-accounts
+# tests, then the binary → target/release/kutup-home-account
 cargo test
 cargo build --release
 ```
@@ -56,70 +56,70 @@ build against musl, for example in the official Alpine image:
 ```sh
 docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -v "$PWD":/src -w /src rust:1-alpine \
   sh -c "cargo build --release --target-dir target-musl"
-# → target-musl/release/kutup-home-accounts
+# → target-musl/release/kutup-home-account
 ```
 
 ## Install
 
 The steps below install to `/usr/local`, keep the configuration and keys in
-`/etc/kutup-home-accounts` and the database in `/var/lib/kutup-home-accounts`, and run the service
+`/etc/kutup-home-account` and the database in `/var/lib/kutup-home-account`, and run the service
 as its own user. Run them as root.
 
 ```sh
-useradd --system --home-dir /var/lib/kutup-home-accounts --shell /usr/sbin/nologin kutup-home-accounts
+useradd --system --home-dir /var/lib/kutup-home-account --shell /usr/sbin/nologin kutup-home-account
 
-install -m 0755 target/release/kutup-home-accounts /usr/local/bin/
-install -d /usr/local/share/kutup-home-accounts
-cp -r web/dist /usr/local/share/kutup-home-accounts/web
+install -m 0755 target/release/kutup-home-account /usr/local/bin/
+install -d /usr/local/share/kutup-home-account
+cp -r web/dist /usr/local/share/kutup-home-account/web
 
 # configuration: readable by the service, writable by root only
-install -d -m 0750 -o root -g kutup-home-accounts /etc/kutup-home-accounts
-install -m 0640 -o root -g kutup-home-accounts config.example.toml /etc/kutup-home-accounts/config.toml
+install -d -m 0750 -o root -g kutup-home-account /etc/kutup-home-account
+install -m 0640 -o root -g kutup-home-account config.example.toml /etc/kutup-home-account/config.toml
 # keys and database: the service user only
-install -d -m 0700 -o kutup-home-accounts -g kutup-home-accounts \
-  /etc/kutup-home-accounts/keys /var/lib/kutup-home-accounts
+install -d -m 0700 -o kutup-home-account -g kutup-home-account \
+  /etc/kutup-home-account/keys /var/lib/kutup-home-account
 ```
 
-Edit `/etc/kutup-home-accounts/config.toml` (at least `public_url`), then create the key files and
+Edit `/etc/kutup-home-account/config.toml` (at least `public_url`), then create the key files and
 the database, and the first administrator:
 
 ```sh
-sudo -u kutup-home-accounts kutup-home-accounts init
-sudo -u kutup-home-accounts kutup-home-accounts create-user alice --admin
+sudo -u kutup-home-account kutup-home-account init
+sudo -u kutup-home-account kutup-home-account create-user alice --admin
 ```
 
 `init` writes the three key files (see [Keys](#keys)) into `keys_dir` with mode 0600 and creates
 the database. It never replaces a key that exists, so it is safe to run again. The server itself
 does not create keys: started without them it stops with a message that names the missing file.
-(The systemd unit makes `/etc/kutup-home-accounts` read-only for the service, which is why the keys
+(The systemd unit makes `/etc/kutup-home-account` read-only for the service, which is why the keys
 are made in this separate step.)
 
 Then the service:
 
 ```sh
-install -m 0644 deploy/kutup-home-accounts.service /etc/systemd/system/
+install -m 0644 deploy/kutup-home-account.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now kutup-home-accounts
+systemctl enable --now kutup-home-account
 ```
 
-Always run the command-line tool as the service user (`sudo -u kutup-home-accounts …`): run as
+Always run the command-line tool as the service user (`sudo -u kutup-home-account …`): run as
 root it would leave database files the service cannot write.
 
 ## Command line
 
 ```
-kutup-home-accounts [CONFIG]                               run the server
-kutup-home-accounts init [CONFIG]                          create missing key files and the database
-kutup-home-accounts create-user USERNAME [--admin] [CONFIG]  create a user (asks for the passphrase)
-kutup-home-accounts reset-password USERNAME [CONFIG]       new passphrase; signs the user out everywhere
-kutup-home-accounts reset-2fa USERNAME [CONFIG]            remove the authenticator and recovery codes
-kutup-home-accounts client-secret                          print a new client secret and its SHA-256
-kutup-home-accounts licenses                               print the third-party licence notices
-kutup-home-accounts --help
+kutup-home-account [CONFIG]                               run the server
+kutup-home-account init [CONFIG]                          create missing key files and the database
+kutup-home-account create-user USERNAME [--admin] [CONFIG]  create a user (asks for the passphrase)
+kutup-home-account reset-password USERNAME [CONFIG]       new passphrase; signs the user out everywhere
+kutup-home-account reset-2fa USERNAME [CONFIG]            remove the authenticator and recovery codes
+kutup-home-account client-secret                          print a new client secret and its SHA-256
+kutup-home-account licenses                               print the third-party licence notices
+kutup-home-account --help
 ```
 
-`CONFIG` defaults to the environment variable `KUTUP_HOME_ACCOUNTS_CONFIG`, then to
-`/etc/kutup-home-accounts/config.toml`. Usernames are 1–32 characters: ASCII letters, digits, `.`,
+`CONFIG` defaults to the environment variable `KUTUP_HOME_ACCOUNT_CONFIG`, then to
+`/etc/kutup-home-account/config.toml`. Usernames are 1–32 characters: ASCII letters, digits, `.`,
 `_`, `-`. Passphrases need at least 12 characters. Everything else (more users, groups, passkeys)
 is done in the web UI.
 
@@ -140,13 +140,13 @@ for — change the host name and every passkey stops working.
 Caddy is the supported proxy for the gate. With Caddy on the same machine:
 
 ```caddy
-accounts.example.com {
+account.example.com {
 	reverse_proxy 127.0.0.1:8098
 }
 
 # an app without its own login, behind "sign in first"
 media.example.com {
-	# the gate's callback is answered by kutup-home-accounts
+	# the gate's callback is answered by kutup-home-account
 	handle /.kutup-gate/* {
 		reverse_proxy 127.0.0.1:8098
 	}
@@ -195,13 +195,13 @@ nothing.
 1. Make a client secret:
 
    ```sh
-   kutup-home-accounts client-secret
+   kutup-home-account client-secret
    ```
 
    It prints the secret (for the app) and its SHA-256 (for this service, which never stores the
    secret itself).
 
-2. Register the app in `/etc/kutup-home-accounts/config.toml` and restart the service:
+2. Register the app in `/etc/kutup-home-account/config.toml` and restart the service:
 
    ```toml
    [[client]]
@@ -222,7 +222,7 @@ nothing.
 
    ```toml
    [oidc]
-   issuer = "https://accounts.example.com"            # this service's public_url
+   issuer = "https://account.example.com"            # this service's public_url
    client_id = "books"
    client_secret_file = "/etc/kutup-home-books/oidc-secret"
    ```
@@ -283,11 +283,11 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 
 | key | default | meaning |
 |---|---|---|
-| `public_url` | — (required) | The origin of the account pages, e.g. `https://accounts.example.com` (no path, no trailing slash). Also the OIDC issuer. |
+| `public_url` | — (required) | The origin of the account pages, e.g. `https://account.example.com` (no path, no trailing slash). Also the OIDC issuer. |
 | `listen` | `127.0.0.1:8098` | Address and port to listen on. |
 | `trusted_proxies` | `["127.0.0.1", "::1"]` | Addresses or CIDR networks of the reverse proxies whose `X-Forwarded-*` headers are believed. |
-| `data_dir` | `/var/lib/kutup-home-accounts` | Holds the database, `kutup-home-accounts.db`. |
-| `keys_dir` | `/etc/kutup-home-accounts/keys` | Holds the three key files. |
+| `data_dir` | `/var/lib/kutup-home-account` | Holds the database, `kutup-home-account.db`. |
+| `keys_dir` | `/etc/kutup-home-account/keys` | Holds the three key files. |
 | `static_dir` | none | The built web UI (`web/dist`). Without it only the API, OIDC and gate endpoints are served. |
 | `webauthn_rp_id` | host of `public_url` | Relying-party id for passkeys. Must not change once passkeys exist. |
 | `cookie_secure` | `true` | Secure, `__Host-` prefixed cookies. `false` only for tests over plain HTTP. |
@@ -337,7 +337,7 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 | `service.allowed_groups` | `[]` | Who sees the card. Empty: whoever sees the group. |
 
 Logging goes to standard output; the level is set with the `RUST_LOG` environment variable
-(default `kutup_home_accounts=info,tower_http=warn`).
+(default `kutup_home_account=info,tower_http=warn`).
 
 ### Sign-in limits
 
@@ -355,7 +355,7 @@ An IPv6 address is counted by its /64 network.
 
 ## Keys
 
-`keys_dir` holds three files of 32 random bytes each, created by `kutup-home-accounts init`,
+`keys_dir` holds three files of 32 random bytes each, created by `kutup-home-account init`,
 owned by the service user, mode 0600 in a 0700 directory:
 
 | file | used for | if it is lost |
@@ -376,15 +376,15 @@ no sign-in and does not query the database.
 Back up two things, and keep them **apart** — the keys are what makes a stolen database copy
 useless:
 
-1. The database, `data_dir/kutup-home-accounts.db`. It is in WAL mode, so copy it either with
+1. The database, `data_dir/kutup-home-account.db`. It is in WAL mode, so copy it either with
    SQLite's online backup,
 
    ```sh
-   sudo -u kutup-home-accounts sqlite3 /var/lib/kutup-home-accounts/kutup-home-accounts.db \
-     ".backup '/var/lib/kutup-home-accounts/backup.db'"
+   sudo -u kutup-home-account sqlite3 /var/lib/kutup-home-account/kutup-home-account.db \
+     ".backup '/var/lib/kutup-home-account/backup.db'"
    ```
 
-   or with the service stopped (then take `kutup-home-accounts.db` together with any `-wal` and
+   or with the service stopped (then take `kutup-home-account.db` together with any `-wal` and
    `-shm` file next to it).
 2. The three files in `keys_dir`, and `config.toml`. They change only when you change them; a copy
    in a password manager is enough.
@@ -417,7 +417,7 @@ Changes an installation made before the first public release will notice:
 The binary and the web UI contain open-source software by others, including the IBM Plex fonts
 (SIL Open Font License 1.1). Their licences and copyright notices are in
 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). The file is built into the binary
-(`kutup-home-accounts licenses` prints it) and is part of the web UI build
+(`kutup-home-account licenses` prints it) and is part of the web UI build
 (`web/dist/THIRD-PARTY-LICENSES.txt`, linked from the sidebar), so both carry it wherever they are
 installed. After changing dependencies, regenerate it with:
 

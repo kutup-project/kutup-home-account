@@ -328,8 +328,8 @@ mod tests {
     use super::soft::Authenticator;
     use super::*;
 
-    const RP: &str = "accounts.example.com";
-    const ORIGIN: &str = "https://accounts.example.com";
+    const RP: &str = "account.example.com";
+    const ORIGIN: &str = "https://account.example.com";
     const USER: [u8; 16] = [7; 16];
 
     fn rp() -> RelyingParty {

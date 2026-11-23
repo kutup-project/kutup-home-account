@@ -41,7 +41,7 @@ fn read_key(path: &Path) -> anyhow::Result<[u8; 32]> {
         Ok(b) if b.len() == 32 => Ok(b.try_into().expect("32 bytes")),
         Ok(_) => bail!("{} must hold exactly 32 bytes", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            bail!("{} is missing: create the key files once with `kutup-home-accounts init` (or restore them from your backup)", path.display())
+            bail!("{} is missing: create the key files once with `kutup-home-account init` (or restore them from your backup)", path.display())
         }
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }

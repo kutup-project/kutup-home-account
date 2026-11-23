@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use crate::webauthn::soft::Authenticator;
 use crate::{auth, db, keys, webauthn};
 
-const RP: &str = "accounts.example.com";
-const ORIGIN: &str = "https://accounts.example.com";
+const RP: &str = "account.example.com";
+const ORIGIN: &str = "https://account.example.com";
 const PASSPHRASE: &str = "correct horse battery";
 const SEED: [u8; 32] = [4; 32];
 
@@ -68,7 +68,7 @@ async fn generate() {
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&pool).await.unwrap();
     pool.close().await;
 
-    let claims = serde_json::json!({"iss": "https://accounts.example.com", "sub": uuid, "aud": "books", "iat": 1_700_000_000, "exp": 1_700_000_600});
+    let claims = serde_json::json!({"iss": "https://account.example.com", "sub": uuid, "aud": "books", "iat": 1_700_000_000, "exp": 1_700_000_600});
     let expected = serde_json::json!({
         "revision": env!("KHA_FIXTURE_REV"),
         "kid": k.kid,

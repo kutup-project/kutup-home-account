@@ -237,7 +237,7 @@ fn clients(limit: Duration) -> anyhow::Result<Clients> {
             .connect_timeout(limit)
             // a redirect (e.g. to a login page) already means the service answers
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("kutup-home-accounts/", env!("CARGO_PKG_VERSION"), " (status check)"))
+            .user_agent(concat!("kutup-home-account/", env!("CARGO_PKG_VERSION"), " (status check)"))
             .danger_accept_invalid_certs(insecure)
             .build()
     };

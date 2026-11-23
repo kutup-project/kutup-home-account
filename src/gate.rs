@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! gated host ─ Caddy → /gate/check (host-only cookie)
-//!   missing/invalid → state cookie on the gated host + 302 accounts /gate/start?rd=<url>&state=<hash>
+//!   missing/invalid → state cookie on the gated host + 302 account /gate/start?rd=<url>&state=<hash>
 //!   → sign-in → one-time code (60 s, tied to the state)
 //!   → https://<host>/.kutup-gate/callback?code=… (Caddy routes this path here)
 //!   → the browser must hold the state cookie → gate cookie → rd
@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn host_parsing() {
         let mut h = HeaderMap::new();
-        h.insert("host", "accounts.example.com:8098".parse().unwrap());
-        assert_eq!(request_host(&h).as_deref(), Some("accounts.example.com"));
+        h.insert("host", "account.example.com:8098".parse().unwrap());
+        assert_eq!(request_host(&h).as_deref(), Some("account.example.com"));
         h.insert("x-forwarded-host", "Media.Example.com".parse().unwrap());
         assert_eq!(request_host(&h).as_deref(), Some("media.example.com"));
     }

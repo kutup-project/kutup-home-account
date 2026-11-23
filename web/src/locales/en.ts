@@ -1,7 +1,7 @@
 // Every user-facing string lives here AND in tr.ts (the Messages type makes a
 // missing key a build error). Shared keys use Kutup's names for the ui/ components.
 export const en = {
-  brand: { name: 'Kutup Home', app: 'Accounts' },
+  brand: { name: 'Kutup Home', app: 'Account' },
   common: {
     breadcrumb: 'Breadcrumb',
     cancel: 'Cancel',

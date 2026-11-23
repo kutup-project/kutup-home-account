@@ -18,7 +18,7 @@ pub struct Config {
     /// Argon2 runs (64 MiB each) allowed at the same time.
     #[serde(default = "default_parallel_hashes")]
     pub max_parallel_hashes: usize,
-    /// The account app's public origin, e.g. "https://accounts.example.com" (also the OIDC issuer).
+    /// The account app's public origin, e.g. "https://account.example.com" (also the OIDC issuer).
     pub public_url: String,
     /// Database (local disk).
     #[serde(default = "default_data")]
@@ -67,7 +67,7 @@ pub struct Client {
     pub redirect_uris: Vec<String>,
     #[serde(default)]
     pub post_logout_redirect_uris: Vec<String>,
-    /// SHA-256 (hex) of the client secret; `kutup-home-accounts client-secret` makes one.
+    /// SHA-256 (hex) of the client secret; `kutup-home-account client-secret` makes one.
     pub secret_sha256: Option<String>,
     /// A public client (no secret) must use PKCE S256.
     #[serde(default)]
@@ -153,10 +153,10 @@ fn default_parallel_hashes() -> usize {
     4
 }
 fn default_data() -> PathBuf {
-    "/var/lib/kutup-home-accounts".into()
+    "/var/lib/kutup-home-account".into()
 }
 fn default_keys() -> PathBuf {
-    "/etc/kutup-home-accounts/keys".into()
+    "/etc/kutup-home-account/keys".into()
 }
 fn yes() -> bool {
     true
@@ -184,7 +184,7 @@ fn is_origin(s: &str) -> bool {
 impl Config {
     fn validate(&self) -> anyhow::Result<()> {
         if !is_origin(&self.public_url) {
-            bail!("public_url must be a bare origin like https://accounts.example.com");
+            bail!("public_url must be a bare origin like https://account.example.com");
         }
         if self.session_days == 0 {
             bail!("session_days must be > 0");
@@ -232,7 +232,7 @@ impl Config {
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.data_dir.join("kutup-home-accounts.db")
+        self.data_dir.join("kutup-home-account.db")
     }
     pub fn host(&self) -> String {
         url::Url::parse(&self.public_url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
@@ -268,7 +268,7 @@ pub fn load(path: &Path) -> anyhow::Result<Config> {
 pub fn test_config() -> Config {
     parse(&format!(
         r#"
-        public_url = "https://accounts.example.com"
+        public_url = "https://account.example.com"
         [[client]]
         id = "books"
         name = "Books"
@@ -303,7 +303,7 @@ mod tests {
         assert!(app("url = \"https://x.example.com/\"\nicon = \"book\"").is_ok());
         assert!(app("url = \"javascript:alert(1)\"").is_err(), "it becomes a link");
         assert!(app("icon = \"bok\"").is_err(), "a misspelled icon");
-        assert_eq!(c.rp_id(), "accounts.example.com");
+        assert_eq!(c.rp_id(), "account.example.com");
         assert!(c.client("books").is_some() && c.gate("MEDIA.example.com").is_some());
         assert!(parse(r#"public_url = "https://a.example.com/""#).is_err());
         let bad = r#"public_url = "https://a.example.com"
@@ -340,7 +340,7 @@ mod tests {
     fn example_config_parses() {
         let text = include_str!("../config.example.toml");
         let c = parse(text).unwrap();
-        assert_eq!(c.public_url, "https://accounts.example.com");
+        assert_eq!(c.public_url, "https://account.example.com");
         let all: String = text
             .lines()
             .map(|l| match l.strip_prefix("# ") {

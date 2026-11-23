@@ -19,7 +19,7 @@ cargo about generate --locked scripts/rust-licenses.hbs -o "$tmp.rust"
     cat <<'HEAD'
 THIRD-PARTY LICENSES
 
-kutup-home-accounts is licensed under AGPL-3.0-only (see LICENSE). It includes the
+kutup-home-account is licensed under AGPL-3.0-only (see LICENSE). It includes the
 third-party software listed below, each under its own licence.
 
 Part 1 lists the Rust crates compiled into the server binary; part 2 the packages

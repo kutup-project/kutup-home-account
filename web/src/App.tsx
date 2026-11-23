@@ -92,7 +92,7 @@ function Shell({ onSignedOut }: { onSignedOut: () => void }) {
       }
       sidebarFooter={
         <p className="px-1 text-xs text-chrome-muted">
-          kutup-home-accounts {me.version} ·{' '}
+          kutup-home-account {me.version} ·{' '}
           <a className="underline" href="/THIRD-PARTY-LICENSES.txt" target="_blank" rel="noreferrer">
             {t('shell.licenses')}
           </a>

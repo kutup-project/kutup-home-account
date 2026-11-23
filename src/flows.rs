@@ -17,7 +17,7 @@ use crate::{auth, config, db, keys, now, totp, webauthn};
 
 mod compat;
 
-const ORIGIN: &str = "https://accounts.example.com";
+const ORIGIN: &str = "https://account.example.com";
 
 async fn setup() -> (Router, AppState) {
     let mut cfg = config::test_config();
@@ -153,12 +153,12 @@ async fn passkey_sign_in_without_username() {
     let uuid = db::user_by_id(&st.pool, uid).await.unwrap().unwrap().uuid;
     let mut a = Authenticator::new([4; 32], vec![5; 32], auth::uuid_bytes(&uuid).unwrap().to_vec());
     let opts = call(&app, "POST", "/api/me/passkeys/start", Some(&c), Some(json!({})), &[]).await.body;
-    let reg: Value = serde_json::from_slice(&a.register(&opts.to_string(), "accounts.example.com", ORIGIN)).unwrap();
+    let reg: Value = serde_json::from_slice(&a.register(&opts.to_string(), "account.example.com", ORIGIN)).unwrap();
     let r = call(&app, "POST", "/api/me/passkeys/finish", Some(&c), Some(json!({"response": reg, "name": "iPhone"})), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
 
     let opts = call(&app, "POST", "/api/login/passkey/start", None, Some(json!({})), &[]).await.body;
-    let resp: Value = serde_json::from_slice(&a.assert(&opts.to_string(), "accounts.example.com", ORIGIN, true)).unwrap();
+    let resp: Value = serde_json::from_slice(&a.assert(&opts.to_string(), "account.example.com", ORIGIN, true)).unwrap();
     let r = call(&app, "POST", "/api/login/passkey/finish", None, Some(json!({"response": resp.clone()})), &[]).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
     let pc = format!("__Host-kutup_accounts={}", r.cookie("__Host-kutup_accounts").unwrap());
@@ -245,7 +245,7 @@ async fn gate_flow_and_session_tree() {
     // no cookie → to the account app, with a state cookie left on the gated host
     let r = call(&app, "GET", "/gate/check", None, None, &fwd("")).await;
     let start = r.location();
-    assert!(start.starts_with("https://accounts.example.com/gate/start?rd=https%3A%2F%2Fmedia"));
+    assert!(start.starts_with("https://account.example.com/gate/start?rd=https%3A%2F%2Fmedia"));
     let state = format!("__Host-kutup_gate_state={}", r.cookie("__Host-kutup_gate_state").unwrap());
     assert_eq!(query_param(&start, "state").unwrap(), auth::hash_token(state.split_once('=').unwrap().1));
     let start_path = start.trim_start_matches(ORIGIN).to_string();
@@ -266,7 +266,7 @@ async fn gate_flow_and_session_tree() {
     let cb_path = new_code().await;
     assert!(cb_path.starts_with("/.kutup-gate/callback?code="));
     // the code only works on its own host
-    let wrong = call(&app, "GET", &cb_path, Some(&state), None, &[("x-forwarded-host", "accounts.example.com")]).await;
+    let wrong = call(&app, "GET", &cb_path, Some(&state), None, &[("x-forwarded-host", "account.example.com")]).await;
     assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
     // … and only in the browser that started the flow (a link sent to someone else is useless)
     let no_state = call(&app, "GET", &new_code().await, None, None, &[("x-forwarded-host", "media.example.com")]).await;
@@ -292,7 +292,7 @@ async fn gate_flow_and_session_tree() {
     assert_eq!(ok.headers.get("remote-groups").unwrap(), "media");
     assert_eq!(ok.headers.get("remote-email").unwrap(), "media@example.com");
     // the same cookie is not valid for another gated host name
-    let other = call(&app, "GET", "/gate/check", None, None, &[("x-forwarded-host", "accounts.example.com"), ("cookie", gate_cookie)]).await;
+    let other = call(&app, "GET", "/gate/check", None, None, &[("x-forwarded-host", "account.example.com"), ("cookie", gate_cookie)]).await;
     assert_eq!(other.status, StatusCode::FORBIDDEN);
 
     // signing out of the account ends the gate session too
@@ -597,7 +597,7 @@ async fn forwarded_headers_only_from_trusted_proxies() {
     let fwd = [("x-forwarded-host", "media.example.com"), ("cookie", gate_cookie.as_str())];
     assert_eq!(call(&app, "GET", "/gate/check", None, None, &fwd).await.status, StatusCode::OK);
     // the same request straight from somewhere else: X-Forwarded-Host is dropped, Host decides
-    let direct = [("@peer", "203.0.113.7"), ("host", "accounts.example.com"), ("x-forwarded-host", "media.example.com"), ("cookie", gate_cookie.as_str())];
+    let direct = [("@peer", "203.0.113.7"), ("host", "account.example.com"), ("x-forwarded-host", "media.example.com"), ("cookie", gate_cookie.as_str())];
     assert_eq!(call(&app, "GET", "/gate/check", None, None, &direct).await.status, StatusCode::FORBIDDEN);
 }
 

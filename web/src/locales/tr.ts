@@ -1,7 +1,7 @@
 import type { Messages } from './en'
 
 export const tr: Messages = {
-  brand: { name: 'Kutup Home', app: 'Hesaplar' },
+  brand: { name: 'Kutup Home', app: 'Hesap' },
   common: {
     breadcrumb: 'İçerik yolu',
     cancel: 'Vazgeç',

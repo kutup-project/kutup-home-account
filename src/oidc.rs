@@ -224,7 +224,7 @@ fn token_error(status: StatusCode, error: &str, desc: &str) -> Response {
     let mut r = (status, Json(json!({ "error": error, "error_description": desc }))).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if status == StatusCode::UNAUTHORIZED {
-        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"kutup-home-accounts\""));
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"kutup-home-account\""));
     }
     r
 }

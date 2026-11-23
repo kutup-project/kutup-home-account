@@ -1181,7 +1181,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kutup-home-accounts"
+name = "kutup-home-account"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -1,28 +1,28 @@
 [Unit]
-Description=kutup-home-accounts sign-in service
+Description=kutup-home-account sign-in service
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/kutup-home-accounts /etc/kutup-home-accounts/config.toml
-Environment=RUST_LOG=kutup_home_accounts=info,tower_http=warn
+ExecStart=/usr/local/bin/kutup-home-account /etc/kutup-home-account/config.toml
+Environment=RUST_LOG=kutup_home_account=info,tower_http=warn
 
 Restart=on-failure
 RestartSec=5
 
-# Database in /var/lib/kutup-home-accounts; configuration and keys in /etc/kutup-home-accounts,
+# Database in /var/lib/kutup-home-account; configuration and keys in /etc/kutup-home-account,
 # which the service can only read. The key files are created once, before the first start, with
-#   sudo -u kutup-home-accounts kutup-home-accounts init
+#   sudo -u kutup-home-account kutup-home-account init
 # (see "Install" in the README).
-User=kutup-home-accounts
-Group=kutup-home-accounts
+User=kutup-home-account
+Group=kutup-home-account
 UMask=0077
-StateDirectory=kutup-home-accounts
+StateDirectory=kutup-home-account
 StateDirectoryMode=0700
 
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadOnlyPaths=/etc/kutup-home-accounts
+ReadOnlyPaths=/etc/kutup-home-account
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -1,11 +1,11 @@
-# kutup-home-accounts — design (v1)
+# kutup-home-account — design (v1)
 
 One sign-in for the kutup-home apps and any other app on the same network that speaks OIDC or
 sits behind a reverse proxy. Home edition: no E2EE.
 
 ## Roles
 
-1. **Account app** (for example `accounts.example.com`): sign in, security settings, app launcher, admin.
+1. **Account app** (for example `account.example.com`): sign in, security settings, app launcher, admin.
 2. **OIDC provider** for the kutup-home apps and any other OIDC client (authorization code + PKCE).
 3. **Forward-auth gate** for a reverse proxy (Caddy `forward_auth`): apps without (good) login get "sign in first".
 4. **Home dashboard** (`dashboard.rs`): service cards in
@@ -78,9 +78,9 @@ sits behind a reverse proxy. Home edition: no E2EE.
 ## Gate (Caddy forward_auth)
 
 ```
-gated.example.com ── Caddy forward_auth → accounts /gate/check  (cookie __Host-kutup_gate)
+gated.example.com ── Caddy forward_auth → account /gate/check  (cookie __Host-kutup_gate)
    no/invalid → state cookie on the gated host (__Host-kutup_gate_state)
-              + 302 accounts/gate/start?rd=<url>&state=<SHA-256 of the cookie>
+              + 302 account/gate/start?rd=<url>&state=<SHA-256 of the cookie>
    → (sign in) → one-time code (60 s), stored with the state
    → https://gated.example.com/.kutup-gate/callback?code=…  (Caddy routes this path to accounts)
    → only if the browser holds the matching state cookie: host-only cookie for that host → back to rd
@@ -101,7 +101,7 @@ Sign-in (method), failed sign-in, sign-out, session revoked, password changed, p
 added/removed, TOTP on/off, recovery codes regenerated/used, admin actions. Shown per user; admins
 see everyone's.
 
-## Keys (`keys_dir`, default `/etc/kutup-home-accounts/keys`, mode 0700)
+## Keys (`keys_dir`, default `/etc/kutup-home-account/keys`, mode 0700)
 
 | file | purpose | if lost |
 |---|---|---|
@@ -109,7 +109,7 @@ see everyone's.
 | `secret.key` | TOTP secrets, recovery-code HMAC, known-client cookie | TOTP must be set up again |
 | `oidc-es256.key` | ID token signatures | new key; apps fetch the new JWKS |
 
-Created once by `kutup-home-accounts init` (mode 0600); the server never creates one, so a lost
+Created once by `kutup-home-account init` (mode 0600); the server never creates one, so a lost
 pepper cannot be replaced unnoticed. Kept out of the database and its copies; back them up
 separately (password manager).
 

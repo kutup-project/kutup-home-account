@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 
 // Dev: `pnpm dev` serves the frontend on :5173 and proxies /api to the Rust backend.
-// Prod: `pnpm build` writes static files to dist/, served by kutup-home-accounts (static_dir) or any web server.
+// Prod: `pnpm build` writes static files to dist/, served by kutup-home-account (static_dir) or any web server.
 export default defineConfig({
   plugins: [tailwindcss(), react()],
   server: {

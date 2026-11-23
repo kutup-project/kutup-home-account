@@ -1,8 +1,8 @@
-# kutup-home-accounts configuration (/etc/kutup-home-accounts/config.toml)
+# kutup-home-account configuration (/etc/kutup-home-account/config.toml)
 # Commented-out settings show the default. All settings are described in the README.
 
 # The account app's public origin (scheme + host, no path); also the OIDC issuer.
-public_url = "https://accounts.example.com"
+public_url = "https://account.example.com"
 
 # Address to listen on. Only the reverse proxy should be able to reach it.
 # listen = "127.0.0.1:8098"
@@ -11,15 +11,15 @@ public_url = "https://accounts.example.com"
 # From any other peer these headers are ignored.
 # trusted_proxies = ["127.0.0.1", "::1"]
 
-# data_dir = "/var/lib/kutup-home-accounts"
-# keys_dir = "/etc/kutup-home-accounts/keys"
+# data_dir = "/var/lib/kutup-home-account"
+# keys_dir = "/etc/kutup-home-account/keys"
 
 # The built web UI (web/dist). Without it only the API, OIDC and gate endpoints are served.
-static_dir = "/usr/local/share/kutup-home-accounts/web"
+static_dir = "/usr/local/share/kutup-home-account/web"
 
 # WebAuthn relying party id for passkeys; defaults to the host of public_url. Never change it
 # once passkeys exist: they are bound to it.
-# webauthn_rp_id = "accounts.example.com"
+# webauthn_rp_id = "account.example.com"
 
 # Cookies are marked Secure and use the __Host- prefix. Turn off only for tests over plain http.
 # cookie_secure = true
@@ -35,7 +35,7 @@ static_dir = "/usr/local/share/kutup-home-accounts/web"
 # check_timeout_secs = 5
 # check_retention_days = 30
 
-# An OIDC app. `kutup-home-accounts client-secret` prints a secret and its hash.
+# An OIDC app. `kutup-home-account client-secret` prints a secret and its hash.
 # The redirect URI of the Kutup Home apps is <their public URL>/auth/kutup/callback.
 # Either secret_sha256 or `public = true` (then PKCE is required).
 #

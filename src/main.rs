@@ -1,17 +1,17 @@
-//! kutup-home-accounts: one sign-in for the kutup-home apps.
+//! kutup-home-account: one sign-in for the kutup-home apps.
 //!
 //! - account app (`web/`): sign in with password (+ TOTP) or a passkey, security settings, admin
 //! - OIDC provider for our apps and third-party ones
 //! - forward-auth gate for Caddy
 //!
 //! Usage:
-//!   kutup-home-accounts [CONFIG]                                run (default /etc/kutup-home-accounts/config.toml)
-//!   kutup-home-accounts init [CONFIG]                           once: create missing key files and the database
-//!   kutup-home-accounts create-user USERNAME [--admin] [CONFIG]   create a user (prompts for the passphrase)
-//!   kutup-home-accounts reset-password USERNAME [CONFIG]        new passphrase, signed out everywhere
-//!   kutup-home-accounts reset-2fa USERNAME [CONFIG]             remove TOTP and recovery codes
-//!   kutup-home-accounts client-secret                           print a new client secret and its secret_sha256
-//!   kutup-home-accounts licenses                                print the third-party licence notices
+//!   kutup-home-account [CONFIG]                                run (default /etc/kutup-home-account/config.toml)
+//!   kutup-home-account init [CONFIG]                           once: create missing key files and the database
+//!   kutup-home-account create-user USERNAME [--admin] [CONFIG]   create a user (prompts for the passphrase)
+//!   kutup-home-account reset-password USERNAME [CONFIG]        new passphrase, signed out everywhere
+//!   kutup-home-account reset-2fa USERNAME [CONFIG]             remove TOTP and recovery codes
+//!   kutup-home-account client-secret                           print a new client secret and its secret_sha256
+//!   kutup-home-account licenses                                print the third-party licence notices
 
 mod api;
 mod apps;
@@ -43,21 +43,21 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default()
 }
 
-const USAGE: &str = "usage: kutup-home-accounts [CONFIG]
-       kutup-home-accounts init [CONFIG]
-       kutup-home-accounts create-user USERNAME [--admin] [CONFIG]
-       kutup-home-accounts reset-password USERNAME [CONFIG]
-       kutup-home-accounts reset-2fa USERNAME [CONFIG]
-       kutup-home-accounts client-secret
-       kutup-home-accounts licenses";
+const USAGE: &str = "usage: kutup-home-account [CONFIG]
+       kutup-home-account init [CONFIG]
+       kutup-home-account create-user USERNAME [--admin] [CONFIG]
+       kutup-home-account reset-password USERNAME [CONFIG]
+       kutup-home-account reset-2fa USERNAME [CONFIG]
+       kutup-home-account client-secret
+       kutup-home-account licenses";
 
 /// Licences of the software built into this binary and the web UI (scripts/third-party-licenses.sh).
 const THIRD_PARTY_LICENSES: &str = include_str!("../THIRD-PARTY-LICENSES.txt");
 
 fn config_path(arg: Option<String>) -> PathBuf {
     arg.map(PathBuf::from)
-        .or_else(|| std::env::var_os("KUTUP_HOME_ACCOUNTS_CONFIG").map(PathBuf::from))
-        .unwrap_or_else(|| "/etc/kutup-home-accounts/config.toml".into())
+        .or_else(|| std::env::var_os("KUTUP_HOME_ACCOUNT_CONFIG").map(PathBuf::from))
+        .unwrap_or_else(|| "/etc/kutup-home-account/config.toml".into())
 }
 
 fn main() -> anyhow::Result<()> {
@@ -168,13 +168,13 @@ async fn user_command(cmd: &str, admin: bool, username: String, path: PathBuf) -
 
 async fn serve(path: PathBuf) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("kutup_home_accounts=info,tower_http=warn")))
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("kutup_home_account=info,tower_http=warn")))
         .init();
     let cfg = Arc::new(config::load(&path)?);
     let keys = Arc::new(keys::Keys::load(&cfg.keys_dir).context("loading keys")?);
     let pool = db::open(&cfg.db_path()).await.with_context(|| format!("opening database {}", cfg.db_path().display()))?;
     if db::user_count(&pool).await? == 0 {
-        warn!("no users yet: create one with `kutup-home-accounts create-user USERNAME --admin`");
+        warn!("no users yet: create one with `kutup-home-account create-user USERNAME --admin`");
     }
     let rp = Arc::new(webauthn::RelyingParty::new(&cfg.rp_id(), vec![cfg.public_url.clone()]).map_err(|e| anyhow::anyhow!(e.0))?);
     let st = api::AppState::new(cfg.clone(), pool.clone(), keys, rp);
@@ -191,7 +191,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         }
     });
     let listener = TcpListener::bind(cfg.listen).await.with_context(|| format!("binding {}", cfg.listen))?;
-    info!(listen = %cfg.listen, issuer = %cfg.public_url, clients = cfg.clients.len(), gates = cfg.gates.len(), "kutup-home-accounts running");
+    info!(listen = %cfg.listen, issuer = %cfg.public_url, clients = cfg.clients.len(), gates = cfg.gates.len(), "kutup-home-account running");
     if !cfg.listen.ip().is_loopback() {
         warn!(listen = %cfg.listen, "listening beyond this machine: only the reverse proxy should be able to reach this port");
         if cfg.trusted_proxies.iter().all(config::Net::is_loopback) {
