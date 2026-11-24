@@ -14,6 +14,9 @@ use super::*;
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/previous-build");
 const DATABASE: &[u8] = include_bytes!("../../tests/fixtures/previous-build/accounts.sqlite3");
 const EXPECTED: &str = include_str!("../../tests/fixtures/previous-build/expected.json");
+/// The names the old build ran under; its passkey and token were made for them.
+const OLD_RP: &str = "accounts.example.com";
+const OLD_ORIGIN: &str = "https://accounts.example.com";
 
 fn expected() -> Value {
     serde_json::from_str(EXPECTED).unwrap()
@@ -116,7 +119,7 @@ async fn old_database_opens_migrates_and_reads_back() {
 fn old_stored_passkey_decodes_and_verifies() {
     let e = expected();
     let (ep, user) = (&e["passkey"], auth::uuid_bytes(e["user"]["uuid"].as_str().unwrap()).unwrap());
-    let rp = webauthn::RelyingParty::new("account.example.com", vec![ORIGIN.into()]).unwrap();
+    let rp = webauthn::RelyingParty::new(OLD_RP, vec![OLD_ORIGIN.into()]).unwrap();
     let (id, statik, mut dynamic) = (unhex(&ep["credential_id_hex"]), unhex(&ep["static_state_hex"]), unhex(&ep["dynamic_state_hex"]));
     let mut a = Authenticator::new(unhex(&ep["authenticator_seed_hex"]).try_into().unwrap(), id.clone(), user.to_vec());
     a.counter = ep["counter"].as_u64().unwrap() as u32;
@@ -130,7 +133,7 @@ fn old_stored_passkey_decodes_and_verifies() {
 
     for n in 1..=2 {
         let login = webauthn::start_login(&rp).unwrap();
-        let resp = webauthn::LoginResponse::parse(&a.assert(&login.options_json, "account.example.com", ORIGIN, true)).unwrap();
+        let resp = webauthn::LoginResponse::parse(&a.assert(&login.options_json, OLD_RP, OLD_ORIGIN, true)).unwrap();
         let key = webauthn::StoredKey { credential_id: &id, user, static_state: &statik, dynamic_state: &dynamic };
         let ok = webauthn::finish_login(&rp, &login.state, &resp, key).unwrap_or_else(|r| panic!("{r:?}"));
         assert_eq!(ok.sign_count, ep["sign_count"].as_u64().unwrap() as u32 + n);
@@ -138,7 +141,7 @@ fn old_stored_passkey_decodes_and_verifies() {
     }
     // the stored counter still catches a replay
     let login = webauthn::start_login(&rp).unwrap();
-    let resp = webauthn::LoginResponse::parse(&a.assert(&login.options_json, "account.example.com", ORIGIN, false)).unwrap();
+    let resp = webauthn::LoginResponse::parse(&a.assert(&login.options_json, OLD_RP, OLD_ORIGIN, false)).unwrap();
     let key = webauthn::StoredKey { credential_id: &id, user, static_state: &statik, dynamic_state: &dynamic };
     assert!(matches!(webauthn::finish_login(&rp, &login.state, &resp, key), Err(webauthn::Refusal::CounterWentBack)));
 }

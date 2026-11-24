@@ -332,10 +332,10 @@ async fn login_totp(State(st): State<AppState>, headers: HeaderMap, Json(b): Jso
     let code = b.code.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let recovery = b.recovery_code.as_deref().map(str::trim).filter(|c| !c.is_empty());
     if code.is_none() && recovery.is_none() {
-        return Err(ApiError::BadRequest("code required".into()));
+        return Err(ApiError::bad("code_required", "code required"));
     }
     if code.or(recovery).is_some_and(|c| c.len() > 64) {
-        return Err(ApiError::BadRequest("that is not a code".into()));
+        return Err(ApiError::bad("code_invalid", "that is not a code"));
     }
     let key = auth::hash_token(&b.token);
     let user_id = {
@@ -347,7 +347,7 @@ async fn login_totp(State(st): State<AppState>, headers: HeaderMap, Json(b): Jso
             }
             _ => {
                 p.remove(&key);
-                return Err(ApiError::BadRequest("sign-in expired, start again".into()));
+                return Err(ApiError::bad("sign_in_expired", "sign-in expired, start again"));
             }
         }
     };
@@ -399,7 +399,7 @@ fn take_ceremony(st: &AppState, challenge: &[u8], kind: &CeremonyKind) -> ApiRes
     let c = st.ceremonies.lock().unwrap().remove(challenge);
     match c {
         Some(c) if c.expires > now() && &c.kind == kind => Ok(c.state),
-        _ => Err(ApiError::BadRequest("passkey request expired, try again".into())),
+        _ => Err(ApiError::bad("passkey_expired", "passkey request expired, try again")),
     }
 }
 
@@ -415,8 +415,8 @@ async fn passkey_login_start(State(st): State<AppState>, headers: HeaderMap) -> 
 async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<CeremonyBody>) -> ApiResult<Response> {
     auth::check_origin(&axum::http::Method::POST, &headers, &st.cfg.public_url)?;
     let raw = serde_json::to_vec(&b.response).unwrap_or_default();
-    let resp = webauthn::LoginResponse::parse(&raw).map_err(|e| ApiError::BadRequest(format!("passkey answer: {e}")))?;
-    let state = take_ceremony(&st, &resp.challenge().map_err(|e| ApiError::BadRequest(e.0))?, &CeremonyKind::Login)?;
+    let resp = webauthn::LoginResponse::parse(&raw).map_err(|e| ApiError::bad("passkey_failed", format!("passkey answer: {e}")))?;
+    let state = take_ceremony(&st, &resp.challenge().map_err(|e| ApiError::bad("passkey_failed", e.0))?, &CeremonyKind::Login)?;
     let key = db::passkey_by_credential(&st.pool, &resp.credential_id()).await?;
     let user = match &key {
         Some(k) => db::user_by_id(&st.pool, k.user_id).await?,
@@ -424,7 +424,7 @@ async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Js
     };
     let (Some(key), Some(user)) = (key, user) else {
         st.event(None, "sign_in_failed", Some(json!({ "reason": "unknown passkey" })), &headers).await;
-        return Err(ApiError::BadRequest("this passkey is not registered here".into()));
+        return Err(ApiError::bad("passkey_unknown", "this passkey is not registered here"));
     };
     let handle = auth::uuid_bytes(&user.uuid).ok_or(ApiError::Internal(anyhow::anyhow!("bad uuid")))?;
     if user.disabled || key.compromised || resp.user_handle() != handle {
@@ -439,7 +439,7 @@ async fn passkey_login_finish(State(st): State<AppState>, headers: HeaderMap, Js
         Err(webauthn::Refusal::CounterWentBack) => {
             db::passkey_compromised(&st.pool, key.id).await?;
             st.event(Some(&user), "passkey_compromised", Some(json!({ "name": key.name })), &headers).await;
-            Err(ApiError::BadRequest("this passkey looks cloned and was blocked".into()))
+            Err(ApiError::bad("passkey_cloned", "this passkey looks cloned and was blocked"))
         }
         Err(webauthn::Refusal::Invalid(e)) => {
             tracing::info!("passkey sign-in refused: {e}");
@@ -481,14 +481,14 @@ struct MeBody {
 /// (it is sent on in HTTP headers and compared without regard to case).
 fn check_profile(display_name: Option<&str>, email: Option<&str>) -> ApiResult<()> {
     if display_name.is_some_and(|d| d.chars().count() > 80 || d.chars().any(char::is_control)) {
-        return Err(ApiError::BadRequest("display name: up to 80 characters, no control characters".into()));
+        return Err(ApiError::bad("display_name_invalid", "display name: up to 80 characters, no control characters").param("max", 80));
     }
     let bad_email = |e: &str| {
         let at = e.find('@');
         e.len() > 254 || !e.chars().all(|c| c.is_ascii_graphic()) || at.is_none_or(|i| i == 0 || i == e.len() - 1)
     };
     if email.is_some_and(|e| !e.is_empty() && bad_email(e)) {
-        return Err(ApiError::BadRequest("email address looks wrong".into()));
+        return Err(ApiError::bad("email_invalid", "email address looks wrong"));
     }
     Ok(())
 }
@@ -497,7 +497,7 @@ fn check_profile(display_name: Option<&str>, email: Option<&str>) -> ApiResult<(
 /// mistake, not ours.
 fn user_write_error(e: sqlx::Error) -> ApiError {
     match e {
-        sqlx::Error::Database(d) if d.is_unique_violation() => ApiError::Conflict("that email address belongs to another account"),
+        sqlx::Error::Database(d) if d.is_unique_violation() => ApiError::conflict("email_taken", "that email address belongs to another account"),
         e => e.into(),
     }
 }
@@ -581,7 +581,7 @@ async fn passkey_add_start(s: Signed, State(st): State<AppState>, headers: Heade
     st.require_recent_auth(&s, &headers, b.password).await?;
     let existing = db::list_passkeys(&st.pool, s.user.id).await?;
     if existing.len() >= 10 {
-        return Err(ApiError::BadRequest("up to 10 passkeys".into()));
+        return Err(ApiError::bad("passkeys_limit", "up to 10 passkeys").param("max", 10));
     }
     let refs: Vec<webauthn::KeyRef<'_>> = existing.iter().map(|k| webauthn::KeyRef { credential_id: &k.credential_id, transports: &k.transports }).collect();
     let handle = auth::uuid_bytes(&s.user.uuid).ok_or(ApiError::Internal(anyhow::anyhow!("bad uuid")))?;
@@ -591,9 +591,9 @@ async fn passkey_add_start(s: Signed, State(st): State<AppState>, headers: Heade
 
 async fn passkey_add_finish(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<CeremonyBody>) -> ApiResult<Json<Value>> {
     let raw = serde_json::to_vec(&b.response).unwrap_or_default();
-    let challenge = webauthn::registration_challenge(&raw).map_err(|e| ApiError::BadRequest(format!("passkey answer: {e}")))?;
+    let challenge = webauthn::registration_challenge(&raw).map_err(|e| ApiError::bad("passkey_failed", format!("passkey answer: {e}")))?;
     let state = take_ceremony(&st, &challenge, &CeremonyKind::Register { user_id: s.user.id })?;
-    let key = webauthn::finish_registration(&st.rp, &state, &raw).map_err(|e| ApiError::BadRequest(e.0))?;
+    let key = webauthn::finish_registration(&st.rp, &state, &raw).map_err(|e| ApiError::bad("passkey_failed", e.0))?;
     let name = b.name.map(|n| n.trim().chars().filter(|c| !c.is_control()).take(60).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Passkey".into());
     let id = db::add_passkey(
         &st.pool,
@@ -611,7 +611,7 @@ async fn passkey_add_finish(s: Signed, State(st): State<AppState>, headers: Head
     )
     .await
     .map_err(|e| match e {
-        sqlx::Error::Database(d) if d.is_unique_violation() => ApiError::Conflict("this passkey is already registered"),
+        sqlx::Error::Database(d) if d.is_unique_violation() => ApiError::conflict("passkey_exists", "this passkey is already registered"),
         e => e.into(),
     })?;
     st.event(Some(&s.user), "passkey_added", Some(json!({ "name": name })), &headers).await;
@@ -626,7 +626,7 @@ struct NameBody {
 async fn passkey_rename(s: Signed, State(st): State<AppState>, Path(id): Path<i64>, Json(b): Json<NameBody>) -> ApiResult<StatusCode> {
     let name = b.name.trim();
     if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
-        return Err(ApiError::BadRequest("name: 1-60 characters, no control characters".into()));
+        return Err(ApiError::bad("passkey_name_invalid", "name: 1-60 characters, no control characters").param("max", 60));
     }
     if db::rename_passkey(&st.pool, s.user.id, id, name).await? { Ok(StatusCode::NO_CONTENT) } else { Err(ApiError::NotFound) }
 }
@@ -635,7 +635,7 @@ async fn passkey_delete(s: Signed, State(st): State<AppState>, headers: HeaderMa
     let keys = db::list_passkeys(&st.pool, s.user.id).await?;
     let Some(k) = keys.iter().find(|k| k.id == id) else { return Err(ApiError::NotFound) };
     if s.user.password_hash.is_none() && keys.iter().filter(|x| !x.compromised).count() <= 1 && !k.compromised {
-        return Err(ApiError::BadRequest("set a password first: this is your only way to sign in".into()));
+        return Err(ApiError::bad("last_sign_in_method", "set a password first: this is your only way to sign in"));
     }
     db::delete_passkey(&st.pool, s.user.id, id).await?;
     st.event(Some(&s.user), "passkey_removed", Some(json!({ "name": k.name })), &headers).await;
@@ -646,11 +646,11 @@ async fn passkey_delete(s: Signed, State(st): State<AppState>, headers: HeaderMa
 
 async fn totp_start(s: Signed, State(st): State<AppState>) -> ApiResult<Json<Value>> {
     if s.user.password_hash.is_none() {
-        return Err(ApiError::BadRequest("an authenticator code is a second step after a password; set a password first".into()));
+        return Err(ApiError::bad("totp_needs_password", "an authenticator code is a second step after a password; set a password first"));
     }
     let secret = totp::new_secret();
     if !db::start_totp(&st.pool, s.user.id, &st.keys.seal(&secret), now()).await? {
-        return Err(ApiError::Conflict("two-step sign-in is already on"));
+        return Err(ApiError::conflict("totp_already_on", "two-step sign-in is already on"));
     }
     let url = totp::otpauth_url(&secret, &st.cfg.name, &s.user.username);
     Ok(Json(json!({ "secret": totp::secret_base32(&secret), "otpauth_url": url, "qr_svg": totp::qr_svg(&url) })))
@@ -669,14 +669,14 @@ async fn new_recovery_codes(st: &AppState, user: &User) -> ApiResult<Vec<String>
 }
 
 async fn totp_confirm(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<CodeBody>) -> ApiResult<Json<Value>> {
-    let t = db::get_totp(&st.pool, s.user.id).await?.ok_or(ApiError::BadRequest("start the setup first".into()))?;
+    let t = db::get_totp(&st.pool, s.user.id).await?.ok_or(ApiError::bad("totp_setup_missing", "start the setup first"))?;
     if t.confirmed {
-        return Err(ApiError::Conflict("two-step sign-in is already on"));
+        return Err(ApiError::conflict("totp_already_on", "two-step sign-in is already on"));
     }
     let secret = st.keys.open(&t.secret)?;
     match totp::matching_step(&secret, &b.code, now() as u64) {
         Some(step) if db::use_totp_step(&st.pool, s.user.id, step, true).await? => {}
-        _ => return Err(ApiError::BadRequest("that code does not match; check the device's clock".into())),
+        _ => return Err(ApiError::bad("totp_mismatch", "that code does not match; check the device's clock")),
     }
     let codes = new_recovery_codes(&st, &s.user).await?;
     st.event(Some(&s.user), "totp_enabled", None, &headers).await;
@@ -700,7 +700,7 @@ async fn totp_disable(s: Signed, State(st): State<AppState>, headers: HeaderMap,
 
 async fn recovery_regenerate(s: Signed, State(st): State<AppState>, headers: HeaderMap, Json(b): Json<PasswordConfirm>) -> ApiResult<Json<Value>> {
     if !db::get_totp(&st.pool, s.user.id).await?.is_some_and(|t| t.confirmed) {
-        return Err(ApiError::BadRequest("two-step sign-in is off".into()));
+        return Err(ApiError::bad("totp_off", "two-step sign-in is off"));
     }
     if !st.check_passphrase(&s.user, &headers, b.password).await? {
         return Err(ApiError::WrongPassword);
@@ -755,7 +755,7 @@ fn check_groups(groups: &[String]) -> ApiResult<Vec<String>> {
             continue;
         }
         if g.len() > 40 || !g.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-            return Err(ApiError::BadRequest(format!("group {g:?}: letters, digits, '-', '_', '.'")));
+            return Err(ApiError::bad("group_invalid", format!("group {g:?}: letters, digits, '-', '_', '.'")).param("group", g.as_str()));
         }
         if !out.contains(&g) {
             out.push(g);
@@ -788,7 +788,7 @@ async fn admin_create_user(a: Admin, State(st): State<AppState>, headers: Header
         is_admin: b.is_admin,
         groups: &groups,
     };
-    let id = db::create_user(&st.pool, &nu, now()).await.map_err(user_write_error)?.ok_or(ApiError::Conflict("username is taken"))?;
+    let id = db::create_user(&st.pool, &nu, now()).await.map_err(user_write_error)?.ok_or(ApiError::conflict("username_taken", "username is taken"))?;
     st.event(Some(&a.0.user), "user_created", Some(json!({ "username": username, "admin": b.is_admin })), &headers).await;
     Ok(Json(json!({ "id": id })))
 }
@@ -808,10 +808,10 @@ async fn admin_update_user(a: Admin, State(st): State<AppState>, headers: Header
     check_profile(b.display_name.as_deref(), email.as_ref().and_then(|e| e.as_deref()))?;
     let demoting = (b.is_admin == Some(false) || b.disabled == Some(true)) && target.is_admin && !target.disabled;
     if demoting && db::admin_count(&st.pool).await? <= 1 {
-        return Err(ApiError::BadRequest("keep at least one active admin".into()));
+        return Err(ApiError::bad("last_admin", "keep at least one active admin"));
     }
     if id == a.0.user.id && b.disabled == Some(true) {
-        return Err(ApiError::BadRequest("you cannot disable yourself".into()));
+        return Err(ApiError::bad("cannot_disable_self", "you cannot disable yourself"));
     }
     let patch = db::UserPatch {
         display_name: b.display_name.map(|d| d.trim().to_string()),
@@ -828,11 +828,11 @@ async fn admin_update_user(a: Admin, State(st): State<AppState>, headers: Header
 
 async fn admin_delete_user(a: Admin, State(st): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     if id == a.0.user.id {
-        return Err(ApiError::BadRequest("you cannot delete yourself".into()));
+        return Err(ApiError::bad("cannot_delete_self", "you cannot delete yourself"));
     }
     let target = db::user_by_id(&st.pool, id).await?.ok_or(ApiError::NotFound)?;
     if target.is_admin && db::admin_count(&st.pool).await? <= 1 {
-        return Err(ApiError::BadRequest("keep at least one active admin".into()));
+        return Err(ApiError::bad("last_admin", "keep at least one active admin"));
     }
     db::delete_user(&st.pool, id).await?;
     st.event(Some(&a.0.user), "user_deleted", Some(json!({ "username": target.username })), &headers).await;

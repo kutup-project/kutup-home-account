@@ -24,7 +24,7 @@ import { Field } from '../ui/components/field'
 import { Input } from '../ui/components/input'
 import { PageBody, PageHeader, Section } from '../ui/components/page'
 import { PasswordInput } from '../ui/components/password-input'
-import { LocaleToggle } from '../ui/components/locale-toggle'
+import { LanguageMenu } from '../ui/components/language-menu'
 import { ThemeToggle } from '../ui/components/theme-toggle'
 import { copyText } from '../ui/lib/clipboard'
 
@@ -45,7 +45,7 @@ export function SecurityPage({ onSignOut }: { onSignOut: () => void }) {
         <Section title={t('shell.appearance')}>
           <div className="flex items-center gap-2">
             <ThemeToggle onChrome={false} />
-            <LocaleToggle onChrome={false} />
+            <LanguageMenu onChrome={false} />
           </div>
         </Section>
         <Section title={t('shell.signOut')}>

@@ -77,10 +77,10 @@ pub async fn verify_password_async(st: &AppState, password: String, phc: Option<
 pub fn check_new_password(p: &str) -> Result<(), ApiError> {
     let n = p.chars().count();
     if n < MIN_PASSWORD_CHARS {
-        return Err(ApiError::BadRequest(format!("passphrase needs at least {MIN_PASSWORD_CHARS} characters")));
+        return Err(ApiError::bad("password_too_short", format!("passphrase needs at least {MIN_PASSWORD_CHARS} characters")).param("min", MIN_PASSWORD_CHARS));
     }
     if n > MAX_PASSWORD_CHARS {
-        return Err(ApiError::BadRequest("passphrase is too long".into()));
+        return Err(ApiError::bad("password_too_long", "passphrase is too long"));
     }
     Ok(())
 }
@@ -88,7 +88,7 @@ pub fn check_new_password(p: &str) -> Result<(), ApiError> {
 /// 1-32 chars: letters, digits, '.', '_', '-'.
 pub fn check_username(u: &str) -> Result<(), ApiError> {
     let ok = (1..=32).contains(&u.len()) && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if ok { Ok(()) } else { Err(ApiError::BadRequest("username: 1-32 characters, letters, digits, '.', '_' or '-'".into())) }
+    if ok { Ok(()) } else { Err(ApiError::bad("username_invalid", "username: 1-32 characters, letters, digits, '.', '_' or '-'").param("max", 32)) }
 }
 
 pub fn new_token() -> String {
@@ -167,8 +167,8 @@ pub fn check_origin(method: &Method, headers: &HeaderMap, public_url: &str) -> R
     }
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         Some(o) if o == public_url => Ok(()),
-        Some(_) => Err(ApiError::Forbidden("origin not allowed")),
-        None => Err(ApiError::Forbidden("missing Origin header")),
+        Some(_) => Err(ApiError::forbidden("origin_not_allowed", "origin not allowed")),
+        None => Err(ApiError::forbidden("origin_missing", "missing Origin header")),
     }
 }
 
@@ -424,7 +424,7 @@ impl FromRequestParts<AppState> for Admin {
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
         let s = Signed::from_request_parts(parts, st).await?;
         if !s.user.is_admin {
-            return Err(ApiError::Forbidden("admins only"));
+            return Err(ApiError::forbidden("admins_only", "admins only"));
         }
         Ok(Admin(s))
     }

@@ -4,7 +4,7 @@
     "aud": "books",
     "exp": 1700000600,
     "iat": 1700000000,
-    "iss": "https://account.example.com",
+    "iss": "https://accounts.example.com",
     "sub": "e0bfcc14-6d39-4fff-97b0-f221c78a2687"
   },
   "jwks": {

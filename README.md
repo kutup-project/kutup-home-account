@@ -412,6 +412,23 @@ Changes an installation made before the first public release will notice:
   Add the new header to `copy_headers`.
 - Sign-out through `/oauth2/logout` without an `id_token_hint` shows a confirmation page.
 
+## Languages
+
+The web interface ships English and Turkish and follows the browser until someone picks a
+language in the language menu (the choice is kept per browser, in local storage and in the
+`kutup-lang` cookie). Adding a language:
+
+1. `web/src/locales/<code>.ts`: a copy of `en.ts` translated, typed `Messages`; the compiler
+   lists every text that is missing.
+2. One line in `web/src/languages.ts` (code, name in the language itself, Intl locale).
+3. `src/i18n.rs`: one more `Catalog` for the pages the server writes itself (sign-out
+   confirmation, refused sign-in requests) and its entry in `LANGUAGES`.
+
+Refusals from the API carry a stable `code` next to the English `error` text
+(`{"error": "...", "code": "password_too_short", "params": {"min": 12}}`); the interface shows
+`errors.<code>` from the locale files and falls back to the English text. `cargo test` fails when
+the server can send a code that `en.ts` has no text for.
+
 ## Third-party software
 
 The binary and the web UI contain open-source software by others, including the IBM Plex fonts

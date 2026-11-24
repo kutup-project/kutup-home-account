@@ -63,8 +63,11 @@ async fn jwks(State(st): State<AppState>) -> impl IntoResponse {
 }
 
 /// Page shown when we cannot redirect back (unknown client or redirect URI).
-fn error_page(msg: &str) -> Response {
-    (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], format!("Sign-in request refused: {msg}\n")).into_response()
+/// A sign-in request from an app that cannot be answered safely. The reason is technical and
+/// stays English; the line around it follows the reader's language.
+fn error_page(headers: &HeaderMap, msg: &str) -> Response {
+    let l = crate::i18n::pick(headers);
+    (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], format!("{}: {msg}\n", l.request_refused)).into_response()
 }
 
 fn redirect_with(uri: &str, params: &[(&str, &str)]) -> Response {
@@ -111,9 +114,9 @@ fn amr(method: &str) -> Vec<&'static str> {
 }
 
 async fn authorize(State(st): State<AppState>, headers: HeaderMap, uri: axum::http::Uri, Query(q): Query<AuthorizeQuery>) -> Result<Response, ApiError> {
-    let Some(client) = q.client_id.as_deref().and_then(|id| st.cfg.client(id)) else { return Ok(error_page("unknown client_id")) };
+    let Some(client) = q.client_id.as_deref().and_then(|id| st.cfg.client(id)) else { return Ok(error_page(&headers, "unknown client_id")) };
     let Some(redirect_uri) = q.redirect_uri.as_deref().filter(|r| client.redirect_uris.iter().any(|x| x == r)) else {
-        return Ok(error_page("redirect_uri is not registered for this client"));
+        return Ok(error_page(&headers, "redirect_uri is not registered for this client"));
     };
     let state = q.state.as_deref().unwrap_or("");
     let iss = st.cfg.public_url.as_str();
@@ -413,19 +416,25 @@ fn html_escape(s: &str) -> String {
 }
 
 /// "Sign out?" — shown when a sign-out request does not prove it comes from one of our apps.
-fn confirm_page(name: &str, q: &LogoutQuery) -> Response {
+fn confirm_page(headers: &HeaderMap, name: &str, q: &LogoutQuery) -> Response {
+    let l = crate::i18n::pick(headers);
     let hidden: String = [("client_id", &q.client_id), ("post_logout_redirect_uri", &q.post_logout_redirect_uri), ("state", &q.state)]
         .iter()
         .filter_map(|(k, v)| v.as_deref().map(|v| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", html_escape(v))))
         .collect();
     let page = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>Sign out</title><style>body{{font-family:system-ui,sans-serif;max-width:24rem;margin:20vh auto;padding:0 1rem;line-height:1.5}}\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{title}</title><style>body{{font-family:system-ui,sans-serif;max-width:24rem;margin:20vh auto;padding:0 1rem;line-height:1.5}}\
          button,a{{font:inherit;padding:.5rem 1rem;margin-right:.5rem}}</style></head><body>\
-         <h1>Sign out of {}?</h1><p>This ends your sign-in on this device for every app that uses it.</p>\
-         <form method=\"post\" action=\"/oauth2/logout\">{hidden}<button type=\"submit\">Sign out</button><a href=\"/\">Stay signed in</a></form>\
+         <h1>{heading}</h1><p>{body}</p>\
+         <form method=\"post\" action=\"/oauth2/logout\">{hidden}<button type=\"submit\">{button}</button><a href=\"/\">{stay}</a></form>\
          </body></html>",
-        html_escape(name)
+        lang = l.code,
+        title = html_escape(l.signout_title),
+        heading = html_escape(&l.signout_heading.replace("{app}", name)),
+        body = html_escape(l.signout_body),
+        button = html_escape(l.signout_button),
+        stay = html_escape(l.signout_stay),
     );
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
 }
@@ -462,7 +471,7 @@ async fn logout(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<
     if let (Some(a), Some(b)) = (&q.client_id, &hinted_client)
         && a != b
     {
-        return Ok(error_page("client_id does not match id_token_hint"));
+        return Ok(error_page(&headers, "client_id does not match id_token_hint"));
     }
     let client_id = q.client_id.clone().or(hinted_client);
     let Some(s) = auth::current(&st, &headers).await? else { return Ok(after_logout(&st, &q, client_id.as_deref())) };
@@ -470,7 +479,7 @@ async fn logout(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<
         let res = after_logout(&st, &q, client_id.as_deref());
         return end_session(&st, &headers, &s, client_id.as_deref(), res).await;
     }
-    Ok(confirm_page(&st.cfg.name, &LogoutQuery { client_id, ..q }))
+    Ok(confirm_page(&headers, &st.cfg.name, &LogoutQuery { client_id, ..q }))
 }
 
 /// The confirmation page's form: same-origin only.
