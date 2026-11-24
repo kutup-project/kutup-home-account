@@ -119,9 +119,10 @@ mod tests {
                     dirs.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
                     let text = std::fs::read_to_string(&p).unwrap();
-                    for call in ["ApiError::bad(\"", "ApiError::forbidden(\"", "ApiError::conflict(\"", "fixed(\""] {
+                    // the code may follow on the next line when a call is wrapped
+                    for call in ["ApiError::bad(", "ApiError::forbidden(", "ApiError::conflict(", "fixed("] {
                         for (i, _) in text.match_indices(call) {
-                            let rest = &text[i + call.len()..];
+                            let Some(rest) = text[i + call.len()..].trim_start().strip_prefix('"') else { continue };
                             let code = &rest[..rest.find('"').unwrap()];
                             if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
                                 codes.insert(code.to_string());
