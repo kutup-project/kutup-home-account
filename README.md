@@ -1,4 +1,19 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/account-dark.png" />
+  <img src="docs/screenshots/account.png" alt="Kutup Home Account: home page with service status" width="900" />
+</picture>
+
 # kutup-home-account
+
+**One sign-in for every app at home: passkeys or a passphrase with TOTP, an OpenID Connect provider, a forward-auth gate and a status dashboard.**
+
+![Rust](https://img.shields.io/badge/Rust-1.94-000000?logo=rust) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react) ![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript) ![SQLite](https://img.shields.io/badge/SQLite-embedded-003B57?logo=sqlite) ![License](https://img.shields.io/badge/License-AGPL--3.0--only-green)
+
+</div>
+
+---
 
 A self-hosted single sign-on service for a home network: people sign in once — with a passkey, or
 a passphrase and an optional authenticator code — and the apps behind it trust that sign-in, either
@@ -7,9 +22,9 @@ as OpenID Connect clients or through a reverse proxy's forward-auth check. It is
 author of [Kutup](https://github.com/kutupbt/kutup); each app can be used on its own, and this one
 is the optional single sign-on for the others.
 
-**Status:** early (version 0.1.0). It runs the author's home setup and has had one internal
-security review; it has not been audited by a third party. Configuration and HTTP interfaces may
-still change between versions.
+> **Status:** early (version 0.1.0). It runs the author's home setup and has had one internal
+> security review; it has not been audited by a third party. Configuration and HTTP interfaces may
+> still change between versions.
 
 ## What it does
 
@@ -18,7 +33,7 @@ still change between versions.
   discoverable, user verification required, no username and no second step.
 - **OpenID Connect provider**: authorization code flow with PKCE, ES256 ID tokens, userinfo,
   RP-initiated logout. Clients are listed in the config file.
-- **Forward-auth gate** for a reverse proxy (Caddy `forward_auth`): "sign in first" in front of
+- **Forward-auth gate** for the reverse proxy ([koru](https://github.com/koru-project/koru) `[site.forward_auth]`): "sign in first" in front of
   apps that have no login of their own. Every gated host gets its own host-only cookie through a
   one-time code; signing out of the account ends them all.
 - **Home dashboard**: service cards in groups with HTTP/TCP status checks, 24 h uptime and hourly
@@ -32,7 +47,7 @@ Design notes: [docs/design.md](docs/design.md). Reporting a vulnerability: [SECU
 
 | | |
 |---|---|
-| To run | Linux (x86-64 or ARM64), a reverse proxy that terminates HTTPS (Caddy is the supported one), a host name for the account pages |
+| To run | Linux (x86-64 or ARM64), the [koru](https://github.com/koru-project/koru) reverse proxy, which terminates HTTPS, a host name for the account pages |
 | To build the binary | Rust **1.94** or newer (`rust-version` in `Cargo.toml`) and a C compiler (SQLite is compiled in) |
 | To build the web UI | Node.js **22.12** or newer (or 20.19+) and pnpm **10** or newer |
 
@@ -137,30 +152,32 @@ Passkeys need **HTTPS** and a **stable `webauthn_rp_id`** (by default the host o
 browsers only offer passkeys on secure origins, and a passkey is bound to the id it was created
 for — change the host name and every passkey stops working.
 
-Caddy is the supported proxy for the gate. With Caddy on the same machine:
+The supported reverse proxy is [koru](https://github.com/koru-project/koru) (checked with 0.1),
+the proxy and web application firewall the Kutup Home apps are developed and tested with. With
+koru on the same machine:
 
-```caddy
-account.example.com {
-	reverse_proxy 127.0.0.1:8098
-}
+```toml
+[[site]]
+hosts = ["account.example.com"]
+upstreams = ["http://127.0.0.1:8098"]
 
 # an app without its own login, behind "sign in first"
-media.example.com {
-	# the gate's callback is answered by kutup-home-account
-	handle /.kutup-gate/* {
-		reverse_proxy 127.0.0.1:8098
-	}
-	handle {
-		forward_auth 127.0.0.1:8098 {
-			uri /gate/check
-			copy_headers Remote-User Remote-Name Remote-Name-Encoded Remote-Email Remote-Groups
-		}
-		reverse_proxy 192.0.2.30:8080
-	}
-}
+[[site]]
+hosts = ["media.example.com"]
+upstreams = ["http://192.0.2.30:8080"]
+
+[site.forward_auth]
+url = "http://127.0.0.1:8098/gate/check"
+copy_headers = ["Remote-User", "Remote-Name", "Remote-Name-Encoded", "Remote-Email", "Remote-Groups"]
+
+# the gate's callback is answered by kutup-home-account, without the check
+[[site.route]]
+path = "/.kutup-gate/*"
+upstreams = ["http://127.0.0.1:8098"]
+forward_auth = false
 ```
 
-and in the config file:
+and in kutup-home-account's config file:
 
 ```toml
 [[gate]]
@@ -169,15 +186,21 @@ name = "Media"
 allowed_groups = ["media"]   # empty: every user; admins always pass
 ```
 
+What the gate expects from the proxy, for anyone who wants to try another one (not supported):
+every request of a gated host goes to `/gate/check` first, with `X-Forwarded-Host`, `-Proto`,
+`-Uri` and `-Method` and the request's cookies; a 2xx answer lets it through with the identity
+headers below copied onto it, replacing any the client sent; and `/.kutup-gate/*` goes to the
+account service without the check.
+
 ### Identity headers
 
 For a request it lets through, `/gate/check` always answers with all five headers below; one with
 nothing to say is sent empty. All values are printable ASCII.
 
-List **all five** in `copy_headers`, even if the app reads only one: Caddy (checked with 2.11)
-removes every listed header from the client's request before it copies ours, and copies only
-non-empty values — so a client cannot pass its own `Remote-User` through, and the app sees no
-header where the table says "empty". A header that is not listed is not cleaned.
+List **all five** in `copy_headers`, even if the app reads only one. koru (checked with 0.1)
+replaces every listed header of the client's request with ours, so a client cannot pass its own
+`Remote-User` through; a header that is **not** listed is not cleaned, and a client could set it.
+Where the table says "empty", the app gets the header with an empty value.
 
 | header | value |
 |---|---|
@@ -452,6 +475,6 @@ the copy in `web/public/` differs from the one in the repository root.
 
 **AGPL-3.0-only** — Copyright (c) 2026 Alperen Albayrak. See [LICENSE](LICENSE).
 
-The Kutup name and logo are not granted by the AGPL; see [TRADEMARK.md](https://github.com/kutupbt/kutup/blob/main/TRADEMARK.md) in the main repository.
+The Kutup names and the three-diamond mark are not granted by the AGPL; see [TRADEMARK.md](TRADEMARK.md).
 
 The passkey module is adapted from Kutup's `kutup-crypto/src/webauthn.rs` (same author).

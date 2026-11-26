@@ -7,7 +7,7 @@ sits behind a reverse proxy. Home edition: no E2EE.
 
 1. **Account app** (for example `account.example.com`): sign in, security settings, app launcher, admin.
 2. **OIDC provider** for the kutup-home apps and any other OIDC client (authorization code + PKCE).
-3. **Forward-auth gate** for a reverse proxy (Caddy `forward_auth`): apps without (good) login get "sign in first".
+3. **Forward-auth gate** for a reverse proxy (koru `[site.forward_auth]`): apps without (good) login get "sign in first".
 4. **Home dashboard** (`dashboard.rs`): service cards in
    `[[group]]`s, health checks every `check_interval_secs` (HTTP status < 500 or an open TCP port
    counts as up, so a gate's 401 or a login redirect is "up"), 24 h uptime and hourly bars; shown
@@ -75,14 +75,14 @@ sits behind a reverse proxy. Home edition: no E2EE.
   `preferred_username`: names can be changed and chosen. The `groups` claim can be mapped to
   roles in the app (for example group `admins` → administrator).
 
-## Gate (Caddy forward_auth)
+## Gate (koru forward auth)
 
 ```
-gated.example.com ── Caddy forward_auth → account /gate/check  (cookie __Host-kutup_gate)
+gated.example.com ── koru forward_auth → account /gate/check  (cookie __Host-kutup_gate)
    no/invalid → state cookie on the gated host (__Host-kutup_gate_state)
               + 302 account/gate/start?rd=<url>&state=<SHA-256 of the cookie>
    → (sign in) → one-time code (60 s), stored with the state
-   → https://gated.example.com/.kutup-gate/callback?code=…  (Caddy routes this path to accounts)
+   → https://gated.example.com/.kutup-gate/callback?code=…  (koru routes this path to account)
    → only if the browser holds the matching state cookie: host-only cookie for that host → back to rd
 ```
 

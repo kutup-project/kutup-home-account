@@ -77,7 +77,7 @@ pub struct Client {
     pub allowed_groups: Vec<String>,
 }
 
-/// A host protected by Caddy's forward_auth.
+/// A host protected by the reverse proxy's forward auth.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {

@@ -227,7 +227,7 @@ export const tr: Messages = {
     issuer: 'Issuer',
     discovery: 'Discovery adresi',
     clients: 'OpenID Connect uygulamaları',
-    gates: 'Kapıyla korunan adresler (Caddy forward_auth)',
+    gates: 'Kapıyla korunan adresler (forward auth)',
     redirects: 'Dönüş adresleri',
     everyone: 'Herkes',
     public: 'Açık istemci (PKCE)',

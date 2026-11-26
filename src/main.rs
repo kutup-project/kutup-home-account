@@ -2,7 +2,7 @@
 //!
 //! - account app (`web/`): sign in with password (+ TOTP) or a passkey, security settings, admin
 //! - OIDC provider for our apps and third-party ones
-//! - forward-auth gate for Caddy
+//! - forward-auth gate for the reverse proxy (koru)
 //!
 //! Usage:
 //!   kutup-home-account [CONFIG]                                run (default /etc/kutup-home-account/config.toml)

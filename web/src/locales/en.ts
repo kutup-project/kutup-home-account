@@ -229,7 +229,7 @@ export const en = {
     issuer: 'Issuer',
     discovery: 'Discovery URL',
     clients: 'OpenID Connect apps',
-    gates: 'Gated hosts (Caddy forward_auth)',
+    gates: 'Gated hosts (forward auth)',
     redirects: 'Redirect URIs',
     everyone: 'Everyone',
     public: 'Public client (PKCE)',

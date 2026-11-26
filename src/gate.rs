@@ -1,10 +1,11 @@
-//! Forward-auth gate for Caddy (`forward_auth … { uri /gate/check }`).
+//! Forward-auth gate for the reverse proxy (koru's `[site.forward_auth]` with
+//! `url = ".../gate/check"`).
 //!
 //! ```text
-//! gated host ─ Caddy → /gate/check (host-only cookie)
+//! gated host ─ proxy → /gate/check (host-only cookie)
 //!   missing/invalid → state cookie on the gated host + 302 account /gate/start?rd=<url>&state=<hash>
 //!   → sign-in → one-time code (60 s, tied to the state)
-//!   → https://<host>/.kutup-gate/callback?code=… (Caddy routes this path here)
+//!   → https://<host>/.kutup-gate/callback?code=… (the proxy routes this path here)
 //!   → the browser must hold the state cookie → gate cookie → rd
 //! ```
 
@@ -40,7 +41,7 @@ fn header_str<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// The host a request is about: Caddy's X-Forwarded-Host, else Host (port stripped).
+/// The host a request is about: the proxy's X-Forwarded-Host, else Host (port stripped).
 fn request_host(h: &HeaderMap) -> Option<String> {
     let raw = header_str(h, "x-forwarded-host").or_else(|| header_str(h, "host"))?;
     let host = raw.split(',').next()?.trim();
@@ -88,7 +89,7 @@ pub fn identity_headers(user: &User) -> [(&'static str, String); 5] {
     ]
 }
 
-/// Caddy asks: may this request through?
+/// The proxy asks: may this request through?
 async fn check(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let Some(host) = request_host(&headers) else { return Ok(plain(StatusCode::BAD_REQUEST, "no host")) };
     let Some(gate) = st.cfg.gate(&host) else { return Ok(plain(StatusCode::FORBIDDEN, "host is not gated")) };
@@ -164,7 +165,7 @@ struct CallbackQuery {
     rd: Option<String>,
 }
 
-/// On the gated host (routed here by Caddy): code → host-only cookie. Only for the browser that
+/// On the gated host (routed here by the proxy): code → host-only cookie. Only for the browser that
 /// started the flow: it holds the state cookie the code was issued for.
 async fn callback(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<CallbackQuery>) -> Result<Response, ApiError> {
     let Some(host) = request_host(&headers) else { return Ok(plain(StatusCode::BAD_REQUEST, "no host")) };
