@@ -41,6 +41,9 @@ pub struct Config {
     pub clients: Vec<Client>,
     #[serde(rename = "gate", default)]
     pub gates: Vec<Gate>,
+    /// Glyphs of the operator's own, beside the built-in ones.
+    #[serde(rename = "glyph", default)]
+    pub glyphs: Vec<OwnGlyph>,
     /// Home dashboard: seconds between status checks.
     #[serde(default = "default_check_interval")]
     pub check_interval_secs: u64,
@@ -63,7 +66,7 @@ pub struct Client {
     /// The app's address; with one, the app is listed in the launcher and the app switcher.
     pub url: Option<String>,
     /// Its glyph there (default: the name's first letter).
-    pub icon: Option<crate::apps::Icon>,
+    pub icon: Option<String>,
     pub redirect_uris: Vec<String>,
     #[serde(default)]
     pub post_logout_redirect_uris: Vec<String>,
@@ -89,7 +92,16 @@ pub struct Gate {
     #[serde(default = "yes")]
     pub launcher: bool,
     /// Its glyph there (default: the name's first letter).
-    pub icon: Option<crate::apps::Icon>,
+    pub icon: Option<String>,
+}
+
+/// A glyph of the operator's own for the app switcher, used by its name as an `icon`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnGlyph {
+    pub name: String,
+    #[serde(flatten)]
+    pub glyph: crate::apps::Glyph,
 }
 
 /// An address or a CIDR network ("192.0.2.10", "192.0.2.0/24", "2001:db8::/32").
@@ -228,6 +240,28 @@ impl Config {
                 bail!("gate host {:?} must be a unique bare host name", g.host);
             }
         }
+        let mut names = HashSet::new();
+        for g in &self.glyphs {
+            let ok = !g.name.is_empty() && g.name.len() <= 32 && g.name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !ok {
+                bail!("glyph name {:?}: lowercase letters, digits and '-', at most 32", g.name);
+            }
+            if crate::apps::is_built_in(&g.name) || !names.insert(g.name.as_str()) {
+                bail!("glyph {:?} already exists (built-in names cannot be redefined)", g.name);
+            }
+            if let Err(e) = g.glyph.check() {
+                bail!("glyph {:?}: {e}", g.name);
+            }
+        }
+        let icons = self.clients.iter().map(|c| (&c.name, &c.icon)).chain(self.gates.iter().map(|g| (&g.name, &g.icon)));
+        for (name, icon) in icons {
+            if let Some(i) = icon
+                && !crate::apps::is_built_in(i)
+                && !names.contains(i.as_str())
+            {
+                bail!("{name:?}: no glyph {i:?}; built-in: {}", crate::glyphs::BUILT_IN.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", "));
+            }
+        }
         Ok(())
     }
 
@@ -352,7 +386,7 @@ mod tests {
             .replace("secret_sha256 = \"…\"", &format!("secret_sha256 = \"{}\"", "0".repeat(64)));
         let c = parse(&all).unwrap_or_else(|e| panic!("{e:#}\n{all}"));
         assert_eq!(c.clients[0].redirect_uris, ["https://books.example.com/auth/kutup/callback"]);
-        assert_eq!((c.gates.len(), c.groups.len()), (1, 1));
+        assert_eq!((c.gates.len(), c.groups.len(), c.glyphs.len()), (1, 1, 1));
         assert_eq!(c.listen, default_listen());
     }
 }

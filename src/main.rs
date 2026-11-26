@@ -21,6 +21,7 @@ mod dashboard;
 mod db;
 mod error;
 mod gate;
+mod glyphs;
 mod i18n;
 mod keys;
 mod oidc;

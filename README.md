@@ -287,7 +287,8 @@ Content-Type: application/x-www-form-urlencoded
 
 sub=<subject>
 
-200 {"apps": [{"id": "books", "name": "Books", "url": "https://books.example.com/", "kind": "oidc", "icon": "book"}]}
+200 {"apps": [{"id": "books", "name": "Books", "url": "https://books.example.com/", "kind": "oidc", "icon": "book",
+              "glyph": {"stroke": ["M12 7v14", "M3 18a1 1 0 0 1-1-1V4…"], "fill": []}}]}
 ```
 
 - Client authentication is required (`client_secret_basic` or `client_secret_post`); public
@@ -298,6 +299,11 @@ sub=<subject>
   sign-in to that app through this service.
 - `id` is the client id, `gate:<host>`, or `kutup:account` for this service. `kind` is `oidc`,
   `gate` or `account`. The answer holds nothing about the person and is `no-store`.
+- `glyph` is the drawing for `icon`, as SVG path data on a 24x24 grid (2px round stroke in the
+  text colour; `fill` paths are filled too). Apps draw it and nothing else: only path data is ever
+  sent (at most 32 paths of at most 4096 characters), so a new glyph, built-in or from
+  `[[glyph]]`, reaches every app without an update. The built-in ones come from
+  [Lucide](https://lucide.dev) (ISC), made by `scripts/glyphs.mjs`.
 
 ## Configuration
 
@@ -328,7 +334,7 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 | `id` | required | Client id: letters, digits, `-`, `_`, `.`. |
 | `name` | required | Shown in the launcher and the admin pages. |
 | `url` | none | The app's address (absolute http(s) URL); with it the app appears in the launcher and in the app switcher. |
-| `icon` | first letter of the name | Glyph in the app switcher: `account`, `book`, `chat`, `code`, `cpu`, `download`, `film`, `files`, `globe`, `home`, `music`, `photos`, `search`, `server`, `subtitles`, `tv`. |
+| `icon` | first letter of the name | Glyph in the app switcher: `account`, `book`, `chat`, `code`, `cpu`, `download`, `drive`, `film`, `files`, `globe`, `home`, `music`, `photos`, `search`, `server`, `subtitles`, `tv`, or the name of a `[[glyph]]`. |
 | `redirect_uris` | required | Exact redirect URIs (absolute http(s) URLs without a fragment). |
 | `post_logout_redirect_uris` | `[]` | Where sign-out may return to. |
 | `secret_sha256` | none | SHA-256 (hex) of the client secret. Either this … |
@@ -344,6 +350,14 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 | `allowed_groups` | `[]` | As above. |
 | `launcher` | `true` | Show the host in the launcher and in the app switcher. |
 | `icon` | first letter of the name | As above. |
+
+`[[glyph]]` — a glyph of your own for `icon`:
+
+| key | default | meaning |
+|---|---|---|
+| `name` | required | Lowercase letters, digits, `-`; not a built-in name. |
+| `stroke` | `[]` | SVG path data on a 24x24 grid, drawn with a 2px round stroke, no fill. |
+| `fill` | `[]` | Paths drawn the same way and filled. At least one path in all, at most 32. |
 
 `[[group]]` and `[[group.service]]` — the dashboard:
 

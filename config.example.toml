@@ -51,7 +51,9 @@ static_dir = "/usr/local/share/kutup-home-account/web"
 
 # A host behind the reverse proxy's forward auth ("sign in first"). `allowed_groups` empty means
 # every user; admins always pass. `launcher = false` hides it from the launcher and the app
-# switcher. `icon` (also for clients) is a glyph there: account, book, chat, code, cpu, download, film, files, globe, home, music, photos, search, server, subtitles, tv.
+# switcher. `icon` (also for clients) is a glyph there: a built-in one (account, book, chat, code,
+# cpu, download, drive, film, files, globe, home, music, photos, search, server, subtitles, tv) or
+# one of your own, defined as below.
 #
 # [[gate]]
 # host = "media.example.com"
@@ -59,6 +61,16 @@ static_dir = "/usr/local/share/kutup-home-account/web"
 # allowed_groups = ["media"]
 # launcher = true
 # icon = "film"
+
+# A glyph of your own for `icon`: SVG path data on a 24x24 grid, drawn like the built-in ones
+# (Lucide's style: 2px round stroke in the text colour, no fill; `fill` paths are filled too).
+# The apps receive the glyph with the app list and draw it, so a new one needs no app update.
+# Only path data is accepted (commands, numbers, separators), at most 32 paths.
+#
+# [[glyph]]
+# name = "jellyfin"
+# stroke = ["M12 3 3 20h18z", "M12 9l-4 8h8z"]
+# fill = []
 
 # Home dashboard: groups of service cards with status checks.
 # `url` is the card's link and, by default, what is checked (GET; any status below 500 is "up").
