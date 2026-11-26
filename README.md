@@ -305,6 +305,27 @@ sub=<subject>
   `[[glyph]]`, reaches every app without an update. The built-in ones come from
   [Lucide](https://lucide.dev) (ISC), made by `scripts/glyphs.mjs`.
 
+### People and groups for an app (directory)
+
+An app that shares between people (a drive, for example) needs to know everyone who may use it,
+including people who have not signed in to it yet, and to notice when someone is disabled. A client
+with `directory = true` may ask, as for the app list:
+
+```
+POST <kutup_directory_endpoint from the discovery document>
+Authorization: Basic <client id and secret>
+
+200 {"users": [{"sub": "…", "username": "alice", "name": "Alice", "groups": ["family"]}],
+     "groups": ["admins", "family"]}
+```
+
+- Only people who may use the client (its `allowed_groups`; admins always) and are not disabled.
+  An app should treat a `sub` that is no longer listed as signed out for good, its app passwords
+  included.
+- Nothing else about a person: no addresses, no sign-in details. `groups` is as in the `groups`
+  claim (`admins` for admins). The answer is `no-store`; apps refresh it every few minutes.
+- Without `directory = true` the answer is 403; without valid client authentication, 401.
+
 ## Configuration
 
 One TOML file. Unknown keys are an error. Only `public_url` is required.
@@ -340,6 +361,7 @@ One TOML file. Unknown keys are an error. Only `public_url` is required.
 | `secret_sha256` | none | SHA-256 (hex) of the client secret. Either this … |
 | `public` | `false` | … or `true` for a client without a secret (PKCE required). |
 | `allowed_groups` | `[]` | Groups that may use the app. Empty: every user. Admins always pass. |
+| `directory` | `false` | The app may list the people and groups who may use it (`kutup_directory_endpoint`). Needs a secret. |
 
 `[[gate]]` — a host behind forward auth:
 

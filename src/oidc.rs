@@ -31,6 +31,7 @@ pub fn router() -> Router<AppState> {
         .route("/oauth2/userinfo", get(userinfo).post(userinfo))
         .route("/oauth2/logout", get(logout).post(logout_confirmed))
         .route("/oauth2/apps", post(client_apps))
+        .route("/oauth2/directory", post(client_directory))
 }
 
 async fn discovery(State(st): State<AppState>) -> Json<Value> {
@@ -55,6 +56,8 @@ async fn discovery(State(st): State<AppState>) -> Json<Value> {
         // not standard, hence the prefix (OIDC Discovery allows other members)
         "kutup_apps_endpoint": format!("{b}/oauth2/apps"),
         "kutup_apps_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+        "kutup_directory_endpoint": format!("{b}/oauth2/directory"),
+        "kutup_directory_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
     }))
 }
 
@@ -286,6 +289,39 @@ async fn client_apps(State(st): State<AppState>, headers: HeaderMap, Form(f): Fo
         _ => Vec::new(),
     };
     Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(json!({ "apps": list }))).into_response())
+}
+
+#[derive(Deserialize)]
+struct DirectoryForm {
+    client_id: Option<String>,
+    client_secret: Option<String>,
+}
+
+/// The people who may use the asking client, and their groups: for sharing with someone who has
+/// not signed in to the app yet, and for noticing who was disabled or removed. Only for a client
+/// whose config says `directory = true`. Disabled accounts are left out; nothing but what sharing
+/// needs is listed (no addresses, no sign-in details).
+async fn client_directory(State(st): State<AppState>, headers: HeaderMap, Form(f): Form<DirectoryForm>) -> Result<Response, ApiError> {
+    let client = authenticate_client(&st, &headers, f.client_id.as_deref(), f.client_secret.as_deref());
+    let Some(client) = client.filter(|c| c.secret_sha256.is_some()) else {
+        return Ok(token_error(StatusCode::UNAUTHORIZED, "invalid_client", "client authentication failed"));
+    };
+    if !client.directory {
+        return Ok(token_error(StatusCode::FORBIDDEN, "unauthorized_client", "this client may not list people (directory = true in its config)"));
+    }
+    let mut groups = std::collections::BTreeSet::new();
+    let users: Vec<Value> = db::list_users(&st.pool)
+        .await?
+        .into_iter()
+        .filter(|u| !u.disabled && config::allowed(&client.allowed_groups, &u.groups(), u.is_admin))
+        .map(|u| {
+            let g = u.claim_groups();
+            groups.extend(g.iter().cloned());
+            json!({ "sub": u.uuid, "username": u.username, "name": u.name(), "groups": g })
+        })
+        .collect();
+    let body = json!({ "users": users, "groups": groups });
+    Ok(([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(body)).into_response())
 }
 
 pub fn claims(user: &User, scope: &str) -> serde_json::Map<String, Value> {

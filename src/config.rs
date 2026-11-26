@@ -78,6 +78,10 @@ pub struct Client {
     /// Empty: every user.
     #[serde(default)]
     pub allowed_groups: Vec<String>,
+    /// May list the people and groups who may use it (`kutup_directory_endpoint`), for sharing
+    /// with someone who has not signed in to it yet. Needs a secret.
+    #[serde(default)]
+    pub directory: bool,
 }
 
 /// A host protected by the reverse proxy's forward auth.
@@ -231,6 +235,9 @@ impl Config {
                 (Some(h), false) if h.len() == 64 && h.chars().all(|ch| ch.is_ascii_hexdigit()) => {}
                 (None, true) => {}
                 _ => bail!("client {:?}: set either secret_sha256 (64 hex chars) or public = true", c.id),
+            }
+            if c.directory && c.public {
+                bail!("client {:?}: directory needs a client secret (a public client cannot prove who asks)", c.id);
             }
         }
         crate::dashboard::validate(self)?;

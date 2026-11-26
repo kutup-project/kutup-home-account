@@ -48,6 +48,7 @@ static_dir = "/usr/local/share/kutup-home-account/web"
 # post_logout_redirect_uris = ["https://books.example.com/"]
 # secret_sha256 = "…"
 # allowed_groups = []
+# directory = false     # true: the app may list who may use it (for sharing); needs a secret
 
 # A host behind the reverse proxy's forward auth ("sign in first"). `allowed_groups` empty means
 # every user; admins always pass. `launcher = false` hides it from the launcher and the app

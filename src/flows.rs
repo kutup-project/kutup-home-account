@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderValue, Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
@@ -737,6 +737,53 @@ async fn apps_endpoint() {
     restricted.cfg = Arc::new(cfg);
     let body = Some(Value::String(format!("client_id=books&client_secret=books-secret&sub={carol_sub}")));
     assert_eq!(call(&api::router(restricted), "POST", "/oauth2/apps", None, body, &[]).await.body, nobody.body);
+}
+
+#[tokio::test]
+async fn directory_endpoint() {
+    let (app, st) = setup().await;
+    let alice = add_user(&st, "alice", "correct horse battery", false, &["media"]).await;
+    let carol = add_user(&st, "carol", "correct horse battery", false, &["family"]).await;
+    add_user(&st, "root", "correct horse battery", true, &[]).await;
+    let ask = async |router: &Router, body: &str| call(router, "POST", "/oauth2/directory", None, Some(Value::String(body.into())), &[]).await;
+    let creds = "client_id=books&client_secret=books-secret";
+
+    let discovery = call(&app, "GET", "/.well-known/openid-configuration", None, None, &[]).await.body;
+    assert_eq!(discovery["kutup_directory_endpoint"], format!("{ORIGIN}/oauth2/directory"));
+
+    // off unless the client's config allows it
+    assert_eq!(ask(&app, creds).await.status, StatusCode::FORBIDDEN);
+    for refused in ["client_id=books", "client_id=books&client_secret=wrong", "client_id=spa", ""] {
+        assert_eq!(ask(&app, refused).await.status, StatusCode::UNAUTHORIZED, "{refused}");
+    }
+
+    let with = |change: fn(&mut config::Config)| {
+        let mut cfg = config::test_config();
+        cfg.clients[0].directory = true;
+        change(&mut cfg);
+        let mut st = st.clone();
+        st.cfg = Arc::new(cfg);
+        api::router(st)
+    };
+    let open = with(|_| {});
+    let r = ask(&open, creds).await;
+    assert_eq!((r.status, &r.headers[header::CACHE_CONTROL]), (StatusCode::OK, &HeaderValue::from_static("no-store")));
+    let alice_sub = db::user_by_id(&st.pool, alice).await.unwrap().unwrap().uuid;
+    assert_eq!(r.body["users"][0], json!({ "sub": alice_sub, "username": "alice", "name": "alice", "groups": ["media"] }));
+    let names = |r: &Res| -> Vec<String> { r.body["users"].as_array().unwrap().iter().map(|u| u["username"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(names(&r), ["alice", "carol", "root"], "people who never signed in to the app are listed too");
+    assert_eq!(r.body["groups"], json!(["admins", "family", "media"]));
+    assert!(!r.body.to_string().contains('@'), "no addresses");
+
+    // the client's own groups hold, admins always pass; disabled accounts are left out
+    let restricted = with(|cfg| cfg.clients[0].allowed_groups = vec!["family".into()]);
+    assert_eq!(names(&ask(&restricted, creds).await), ["carol", "root"]);
+    sqlx::query("UPDATE users SET disabled = 1 WHERE id = ?").bind(carol).execute(&st.pool).await.unwrap();
+    assert_eq!(names(&ask(&open, creds).await), ["alice", "root"]);
+
+    // a public client cannot be given the directory
+    let text = "public_url = \"https://a.example.com\"\n[[client]]\nid = \"x\"\nname = \"X\"\npublic = true\ndirectory = true\nredirect_uris = [\"https://x.example.com/cb\"]\n";
+    assert!(config::parse(text).is_err());
 }
 
 #[tokio::test]
