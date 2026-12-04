@@ -19,7 +19,7 @@ A self-hosted single sign-on service for a home network: people sign in once —
 a passphrase and an optional authenticator code — and the apps behind it trust that sign-in, either
 as OpenID Connect clients or through a reverse proxy's forward-auth check. It is one static binary
 (Rust, SQLite) plus a static web UI. It is part of **Kutup Home**, a set of self-hosted apps by the
-author of [Kutup](https://github.com/kutupbt/kutup); each app can be used on its own, and this one
+author of [Kutup](https://github.com/kutup-project/kutup); each app can be used on its own, and this one
 is the optional single sign-on for the others.
 
 > **Status:** early (version 0.1.0). It runs the author's home setup and has had one internal
