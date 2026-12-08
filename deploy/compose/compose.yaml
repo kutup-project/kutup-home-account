@@ -1,0 +1,35 @@
+# kutup-home-account with Docker Compose. Next to this file, a config.toml made from
+# config.example.toml (also in the image: /usr/share/doc/kutup-home-account/). Its paths fit the
+# image; set public_url, and for the container:
+#   listen = "0.0.0.0:8098"
+#   trusted_proxies = ["172.30.98.1"]     # the network below: koru on this host connects from there
+# Then create the key files and the database, the first administrator, and start:
+#   docker compose run --rm account init
+#   docker compose run --rm account create-user alice --admin
+#   docker compose up -d
+# The key files live in the volume "keys", the database in "data". Back up both, and keep the
+# copies apart (see Keys and Backup in the README). Put koru (https://github.com/koru-project/koru)
+# in front for HTTPS.
+services:
+  account:
+    image: ghcr.io/kutup-project/kutup-home-account:0.1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8098:8098"
+    volumes:
+      - ./config.toml:/etc/kutup-home-account/config.toml:ro
+      - data:/var/lib/kutup-home-account
+      - keys:/etc/kutup-home-account/keys
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.98.0/24
+          gateway: 172.30.98.1
+volumes:
+  data:
+  keys:

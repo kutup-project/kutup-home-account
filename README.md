@@ -55,6 +55,10 @@ No database server is needed: the data is one SQLite file.
 
 ## Build
 
+`scripts/build-dist.sh . dist` builds both parts in Docker (static, musl) and collects
+everything an installation needs in `dist/`; the release workflow and `install.sh` use it.
+Without it:
+
 ```sh
 # web UI → web/dist/
 pnpm -C web install --frozen-lockfile
@@ -76,7 +80,39 @@ docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/tmp/cargo -v "$PWD":/src -
 
 ## Install
 
-The steps below install to `/usr/local`, keep the configuration and keys in
+On Linux with systemd (x86-64 or ARM64), as root. The latest release, a static binary and the
+web UI, checked against its SHA-256:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kutup-project/kutup-home-account/main/install.sh | sudo sh
+```
+
+Or from a clone, which builds the checked-out commit in Docker (nothing else is needed):
+
+```sh
+git clone https://github.com/kutup-project/kutup-home-account
+cd kutup-home-account
+sudo ./install.sh                 # sudo ./install.sh --release   installs the latest release instead
+```
+
+A first install creates the service user, puts the files in place as described below and enables
+the service without starting it. Then:
+
+```sh
+"${EDITOR:-vi}" /etc/kutup-home-account/config.toml     # at least public_url
+sudo -u kutup-home-account kutup-home-account init
+sudo -u kutup-home-account kutup-home-account create-user alice --admin
+systemctl start kutup-home-account
+```
+
+Running the installer again upgrades: it stops the service (requests in progress finish
+first), backs up the database to `/var/backups/kutup-home-account/`, replaces the program and
+the web UI, and starts the service again. It never overwrites `config.toml`, the unit file or
+the key files, and does not back up the keys (see [Backup and restore](#backup-and-restore));
+the shipped config example and unit are kept in `/usr/local/share/kutup-home-account/` for
+comparison. A specific release: `... | sudo sh -s -- --release v0.1.0`.
+
+By hand: the steps below install to `/usr/local`, keep the configuration and keys in
 `/etc/kutup-home-account` and the database in `/var/lib/kutup-home-account`, and run the service
 as its own user. Run them as root.
 
@@ -120,6 +156,31 @@ systemctl enable --now kutup-home-account
 Always run the command-line tool as the service user (`sudo -u kutup-home-account …`): run as
 root it would leave database files the service cannot write.
 
+### Docker
+
+Images for linux/amd64 and linux/arm64 are published with each release:
+`ghcr.io/kutup-project/kutup-home-account:<version>` (and `:latest`). They are distroless and
+run unprivileged; the configuration is mounted at `/etc/kutup-home-account/config.toml`, the
+database lives in the volume `/var/lib/kutup-home-account` and the key files in the volume
+`/etc/kutup-home-account/keys`. The paths in `config.example.toml` already fit the image; in a
+container `listen` must be `0.0.0.0:8098`, and `trusted_proxies` the address the reverse proxy
+connects from. With [`deploy/compose/compose.yaml`](deploy/compose/compose.yaml):
+
+```sh
+mkdir kutup-home-account && cd kutup-home-account
+curl -fsSLO https://raw.githubusercontent.com/kutup-project/kutup-home-account/main/deploy/compose/compose.yaml
+curl -fsSL -o config.toml https://raw.githubusercontent.com/kutup-project/kutup-home-account/main/config.example.toml
+"${EDITOR:-vi}" config.toml        # public_url, listen, trusted_proxies (see compose.yaml)
+docker compose run --rm account init
+docker compose run --rm account create-user alice --admin
+docker compose up -d
+```
+
+The key files are made once by `init` and must stay: keep the `keys` volume (or mount a
+directory of your own there) and back it up apart from the `data` volume, as described in
+[Keys](#keys) and [Backup and restore](#backup-and-restore). `docker compose down -v` deletes
+both. `docker build -t kutup-home-account .` builds the same image from source.
+
 ## Command line
 
 ```
@@ -130,7 +191,7 @@ kutup-home-account reset-password USERNAME [CONFIG]       new passphrase; signs 
 kutup-home-account reset-2fa USERNAME [CONFIG]            remove the authenticator and recovery codes
 kutup-home-account client-secret                          print a new client secret and its SHA-256
 kutup-home-account licenses                               print the third-party licence notices
-kutup-home-account --help
+kutup-home-account --help | --version
 ```
 
 `CONFIG` defaults to the environment variable `KUTUP_HOME_ACCOUNT_CONFIG`, then to
@@ -454,9 +515,11 @@ has no usable passphrases.
 
 ## Upgrading
 
-Replace the binary and the web UI (`static_dir`), then restart the service. Database migrations
-are applied automatically at start (and by any command-line subcommand that opens the database).
-Back up the database first: an older binary refuses a database that a newer one has migrated.
+Run `install.sh` again (see [Install](#install)); by hand, replace the binary and the web UI
+(`static_dir`), then restart the service. With Docker, change the image tag in `compose.yaml`
+and run `docker compose up -d`. Database migrations are applied automatically at start (and by
+any command-line subcommand that opens the database). Back up the database first: an older
+binary refuses a database that a newer one has migrated.
 
 Changes an installation made before the first public release will notice:
 

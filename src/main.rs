@@ -12,6 +12,7 @@
 //!   kutup-home-account reset-2fa USERNAME [CONFIG]             remove TOTP and recovery codes
 //!   kutup-home-account client-secret                           print a new client secret and its secret_sha256
 //!   kutup-home-account licenses                                print the third-party licence notices
+//!   kutup-home-account --version                               print the version
 
 mod api;
 mod apps;
@@ -51,7 +52,8 @@ const USAGE: &str = "usage: kutup-home-account [CONFIG]
        kutup-home-account reset-password USERNAME [CONFIG]
        kutup-home-account reset-2fa USERNAME [CONFIG]
        kutup-home-account client-secret
-       kutup-home-account licenses";
+       kutup-home-account licenses
+       kutup-home-account --help | --version";
 
 /// Licences of the software built into this binary and the web UI (scripts/third-party-licenses.sh).
 const THIRD_PARTY_LICENSES: &str = include_str!("../THIRD-PARTY-LICENSES.txt");
@@ -68,6 +70,10 @@ fn main() -> anyhow::Result<()> {
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
             println!("{USAGE}");
+            Ok(())
+        }
+        Some("-V" | "--version") => {
+            println!("kutup-home-account {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("licenses") => {
