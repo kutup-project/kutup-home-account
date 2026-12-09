@@ -1,11 +1,17 @@
+# Not part of any build: the Dockerfile copies what it needs by name, and this keeps the rest
+# (and secrets next to the compose example) out of the build context.
 .git
+**/.git
 target
-target-musl
-web/node_modules
-web/dist
+target-*
+**/node_modules
+**/dist
+.pnpm-store
 *.db
 *.db-shm
 *.db-wal
 /config.toml
+deploy/compose/config.toml
+deploy/compose/env
+deploy/compose/keys
 /keys
-.pnpm-store
